@@ -1,6 +1,6 @@
 # usaciv roadmap: going global
 
-- **Status:** draft v0.3
+- **Status:** draft v0.4
 - **Date:** 2026-12-04
 - **Owner:** @pablo-mayrgundter
 - **Baseline:** `main` at `247cc74`. Lower-48 hex map, county lenses, cities, resources, freight, City View, advisors.
@@ -56,41 +56,41 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 
 | Verb | ID | Name | Status | Phase | Tracks | Issue |
 |---|---|---|---|---|---|---|
-| See | `see-110` | World map, country level, in the current 2D style | ⚪ | A | `geo-t100` | — |
-| See | `see-120` | U.S. stays the detailed region: seamless zoom from world to the county hexes | ⚪ | A | `geo-t100` | — |
-| See | `see-210` | 3D globe with a fluid 2D↔3D transition (as in netmap) | ⚪ | D | `globe-t100` | — |
-| See | `see-220` | Real terrain (DEM) on a WGS84 globe | ⚪ | Post | `globe-t200` | — |
-| Compare | `cmp-110` | Country stats colouring the map at the large view, like U.S. states today | ⚪ | B | `data-t100` | — |
-| Compare | `cmp-120` | Country panel and Almanac pages (top-line economy, people, sources) | ⚪ | B | `data-t100` | — |
-| Connect | `link-210` | Trade-partner links: arcs, top partner per place, infographic-level density | ⚪ | C | `link-t100` | — |
-| Connect | `link-220` | Migration links: existing ACS foreign-born origins tied to the origin countries | ⚪ | C | `link-t100` | — |
-| Connect | `link-230` | Build-out priority: BFS over the largest trading partners, starting from the U.S. | ⚪ | C | `link-t100` | — |
-| Rewind | `time-210` | Decade slider: country stats back to 1950 | ⚪ | E | `hist-t100` | — |
-| Rewind | `time-220` | Back to the world wars: 1910s–1940s economies on that decade's borders | ⚪ | E | `hist-t200` | — |
-| Ask | `ask-110` | Ask the map: natural language to a view (lens, filter, camera, selection), plus a sourced answer | ⚪ | B | `ai-t100`, `ai-t200` | — |
-| Ask | `ask-210` | Make with AI: new lenses, layers and advisor views generated as specs, saved and shared by permalink | ⚪ | C | `spec-t100`, `ai-t100` | — |
-| Ask | `ask-310` | Play with AI: advisors and opponents that reason over the data, rule remixes described in words | ⚪ | F | `game-t100`, `ai-t200` | — |
-| Apps | `apps-110` | Apps sidebar: a right sidebar of apps running in sandboxed iframes, with a few examples we make | ⚪ | C | `apps-t100` | — |
-| Apps | `apps-120` | App API and MCP server: apps and outside agents drive the map through the same command surface | ⚪ | C | `apps-t100`, `ai-t100` | — |
-| Play | `game-310` | Game setup: nations, yields, relations, a start year | ⚪ | F | `ai-t300` | Model access: OpenRouter, mixing free and paid models from small to frontier, plus bring-your-own-key | ⚪ | B | — | — | `ask-110`, `ask-210`, `ask-310` |
-| `apps-t100` | Apps runtime: iframe sandbox, a postMessage bridge to the command surface, permissions, an MCP server that wraps the same commands | ⚪ | C | — | design doc TBD | `apps-110`, `apps-120` |
-| `game-t100` | — |
+| See | `see-110` | World map, country level, in the current 2D style | ⚪ | A | `geo-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/3" target="_blank" rel="noopener noreferrer">#3</a> |
+| See | `see-120` | U.S. stays the detailed region: seamless zoom from world to the county hexes | ⚪ | A | `geo-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/4" target="_blank" rel="noopener noreferrer">#4</a> |
+| See | `see-210` | 3D globe with a fluid 2D↔3D transition (as in netmap) | ⚪ | D | `globe-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/5" target="_blank" rel="noopener noreferrer">#5</a> |
+| See | `see-220` | Real terrain (DEM) on a WGS84 globe | ⚪ | Post | `globe-t200` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/6" target="_blank" rel="noopener noreferrer">#6</a> |
+| Compare | `cmp-110` | Country stats colouring the map at the large view, like U.S. states today | ⚪ | B | `data-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/7" target="_blank" rel="noopener noreferrer">#7</a> |
+| Compare | `cmp-120` | Country panel and Almanac pages (top-line economy, people, sources) | ⚪ | B | `data-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/8" target="_blank" rel="noopener noreferrer">#8</a> |
+| Connect | `link-210` | Trade-partner links: arcs, top partner per place, infographic-level density | ⚪ | C | `link-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/9" target="_blank" rel="noopener noreferrer">#9</a> |
+| Connect | `link-220` | Migration links: existing ACS foreign-born origins tied to the origin countries | ⚪ | C | `link-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/10" target="_blank" rel="noopener noreferrer">#10</a> |
+| Connect | `link-230` | Build-out priority: BFS over the largest trading partners, starting from the U.S. | ⚪ | C | `link-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/11" target="_blank" rel="noopener noreferrer">#11</a> |
+| Rewind | `time-210` | Decade slider: country stats back to 1950 | ⚪ | E | `hist-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/12" target="_blank" rel="noopener noreferrer">#12</a> |
+| Rewind | `time-220` | Back to the world wars: 1910s–1940s economies on that decade's borders | ⚪ | E | `hist-t200` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/13" target="_blank" rel="noopener noreferrer">#13</a> |
+| Ask | `ask-110` | Ask the map: natural language to a view (lens, filter, camera, selection), plus a sourced answer | ⚪ | B | `ai-t100`, `ai-t200` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/14" target="_blank" rel="noopener noreferrer">#14</a> |
+| Ask | `ask-210` | Make with AI: new lenses, layers and advisor views generated as specs, saved and shared by permalink | ⚪ | C | `spec-t100`, `ai-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/15" target="_blank" rel="noopener noreferrer">#15</a> |
+| Ask | `ask-310` | Play with AI: advisors and opponents that reason over the data, rule remixes described in words | ⚪ | F | `game-t100`, `ai-t200` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/16" target="_blank" rel="noopener noreferrer">#16</a> |
+| Apps | `apps-110` | Apps sidebar: a right sidebar of apps running in sandboxed iframes, with a few examples we make | ⚪ | C | `apps-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/17" target="_blank" rel="noopener noreferrer">#17</a> |
+| Apps | `apps-120` | App API and MCP server: apps and outside agents drive the map through the same command surface | ⚪ | C | `apps-t100`, `ai-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/18" target="_blank" rel="noopener noreferrer">#18</a> |
+| Play | `game-310` | Game setup: nations, yields, relations, a start year | ⚪ | F | `game-t100` | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/19" target="_blank" rel="noopener noreferrer">#19</a> |
 
 ### 3.2 Tracks
 
 | ID | Name | Status | Phase | Issue | Docs | Unblocks |
 |---|---|---|---|---|---|---|
-| `geo-t100` | World geometry: Natural Earth admin-0, a world projection, a coarse world hex grid alongside the U.S. grid | ⚪ | A | — | — | `see-110`, `see-120`, `cmp-110` |
-| `data-t100` | Country data pipeline: World Bank WDI, IMF WEO, CIA World Factbook, UN population. Same contract style as `docs/DATA_CONTRACTS.md` | ⚪ | B | — | — | `cmp-110`, `cmp-120` |
-| `link-t100` | Link data: bilateral trade (IMF DOTS, UN Comtrade or CEPII BACI), U.S. metro exports (ITA), migration (UN DESA migrant stock, ACS) | ⚪ | C | — | — | `link-210`–`230` |
-| `globe-t100` | Renderer: projection abstraction, globe view, animated morph between flat and globe | ⚪ | D | — | design doc TBD | `see-210` |
-| `globe-t200` | Globe terrain: global DEM tiles, level of detail | ⚪ | Post | — | — | `see-220` |
-| `hist-t100` | Historical series: Maddison Project (GDP and population back to 1820), WDI from 1960, IMF DOTS from 1948 | ⚪ | E | — | — | `time-210` |
-| `hist-t200` | Historical borders: CShapes 2.0 (state borders 1886–2019), Correlates of War trade (1870–2014) | ⚪ | E | — | — | `time-220` |
-| `spec-t100` | View specs: generalize the `lenses.json` pattern to layers, filters, panels and advisor views, with JSON Schemas. Builtins become specs where they can | ⚪ | A | — | design doc TBD | `ask-210`; new world lenses start life as specs |
-| `ai-t100` | Command surface: every UI action as a typed command (from the `app.*` API and the hash keys), exposed as tools to a model | ⚪ | B | — | — | `ask-110`, `ask-210` |
-| `ai-t200` | Grounding: retrieval over the `data/` files and `sources.json`, with citations required and checks that numbers match the data | ⚪ | B | — | — | `ask-110`, `ask-310` |
-| `game-t100` | Game model: nation state, turn loop, yields from real data, relations from trade links. Rules as data (specs), so they can be remixed | ⚪ | F | — | design doc TBD | `game-310`, `ask-310` |
+| `geo-t100` | World geometry: Natural Earth admin-0, a world projection, a coarse world hex grid alongside the U.S. grid | ⚪ | A | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/20" target="_blank" rel="noopener noreferrer">#20</a> | — | `see-110`, `see-120`, `cmp-110` |
+| `data-t100` | Country data pipeline: World Bank WDI, IMF WEO, CIA World Factbook, UN population. Same contract style as `docs/DATA_CONTRACTS.md` | ⚪ | B | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/21" target="_blank" rel="noopener noreferrer">#21</a> | — | `cmp-110`, `cmp-120` |
+| `link-t100` | Link data: bilateral trade (IMF DOTS, UN Comtrade or CEPII BACI), U.S. metro exports (ITA), migration (UN DESA migrant stock, ACS) | ⚪ | C | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/22" target="_blank" rel="noopener noreferrer">#22</a> | — | `link-210`–`230` |
+| `globe-t100` | Renderer: projection abstraction, globe view, animated morph between flat and globe | ⚪ | D | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/23" target="_blank" rel="noopener noreferrer">#23</a> | design doc TBD | `see-210` |
+| `globe-t200` | Globe terrain: global DEM tiles, level of detail | ⚪ | Post | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/24" target="_blank" rel="noopener noreferrer">#24</a> | — | `see-220` |
+| `hist-t100` | Historical series: Maddison Project (GDP and population back to 1820), WDI from 1960, IMF DOTS from 1948 | ⚪ | E | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/25" target="_blank" rel="noopener noreferrer">#25</a> | — | `time-210` |
+| `hist-t200` | Historical borders: CShapes 2.0 (state borders 1886–2019), Correlates of War trade (1870–2014) | ⚪ | E | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/26" target="_blank" rel="noopener noreferrer">#26</a> | — | `time-220` |
+| `spec-t100` | View specs: generalize the `lenses.json` pattern to layers, filters, panels and advisor views, with JSON Schemas. Builtins become specs where they can | ⚪ | A | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/27" target="_blank" rel="noopener noreferrer">#27</a> | design doc TBD | `ask-210`; new world lenses start life as specs |
+| `ai-t100` | Command surface: every UI action as a typed command (from the `app.*` API and the hash keys), exposed as tools to a model | ⚪ | B | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/28" target="_blank" rel="noopener noreferrer">#28</a> | — | `ask-110`, `ask-210` |
+| `ai-t200` | Grounding: retrieval over the `data/` files and `sources.json`, with citations required and checks that numbers match the data | ⚪ | B | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/29" target="_blank" rel="noopener noreferrer">#29</a> | — | `ask-110`, `ask-310` |
+| `ai-t300` | Model access: OpenRouter, mixing free and paid models from small to frontier, plus bring-your-own-key | ⚪ | B | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/30" target="_blank" rel="noopener noreferrer">#30</a> | — | `ask-110`, `ask-210`, `ask-310` |
+| `apps-t100` | Apps runtime: iframe sandbox, a postMessage bridge to the command surface, permissions, an MCP server that wraps the same commands | ⚪ | C | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/31" target="_blank" rel="noopener noreferrer">#31</a> | design doc TBD | `apps-110`, `apps-120` |
+| `game-t100` | Game model: nation state, turn loop, yields from real data, relations from trade links. Rules as data (specs), so they can be remixed | ⚪ | F | <a href="https://github.com/pablo-mayrgundter/usaciv/issues/32" target="_blank" rel="noopener noreferrer">#32</a> | design doc TBD | `game-310`, `ask-310` |
 
 ## 4. Plan
 
@@ -172,6 +172,7 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 
 ## Changelog
 
+- v0.4 (2026-12-04): issue links; fixed the misplaced `ai-t300` and `apps-t100` rows.
 - v0.3 (2026-12-04): provisional answers to the AI questions: OpenRouter plus BYOK; `apps-110`, `apps-120`, `apps-t100`, `ai-t300`; §7 Issues.
 - v0.2 (2026-12-04): AI-native, declarative north star (§1.1); "With AI" rubric column; `ask-*` epics; `spec-t100`, `ai-t100`, `ai-t200` tracks.
 - v0.1 (2026-12-04): first draft.
