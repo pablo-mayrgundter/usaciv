@@ -1,6 +1,6 @@
 # usaciv roadmap: going global
 
-- **Status:** draft v0.2
+- **Status:** draft v0.3
 - **Date:** 2026-12-04
 - **Owner:** @pablo-mayrgundter
 - **Baseline:** `main` at `247cc74`. Lower-48 hex map, county lenses, cities, resources, freight, City View, advisors.
@@ -70,7 +70,11 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 | Ask | `ask-110` | Ask the map: natural language to a view (lens, filter, camera, selection), plus a sourced answer | ⚪ | B | `ai-t100`, `ai-t200` | — |
 | Ask | `ask-210` | Make with AI: new lenses, layers and advisor views generated as specs, saved and shared by permalink | ⚪ | C | `spec-t100`, `ai-t100` | — |
 | Ask | `ask-310` | Play with AI: advisors and opponents that reason over the data, rule remixes described in words | ⚪ | F | `game-t100`, `ai-t200` | — |
-| Play | `game-310` | Game setup: nations, yields, relations, a start year | ⚪ | F | `game-t100` | — |
+| Apps | `apps-110` | Apps sidebar: a right sidebar of apps running in sandboxed iframes, with a few examples we make | ⚪ | C | `apps-t100` | — |
+| Apps | `apps-120` | App API and MCP server: apps and outside agents drive the map through the same command surface | ⚪ | C | `apps-t100`, `ai-t100` | — |
+| Play | `game-310` | Game setup: nations, yields, relations, a start year | ⚪ | F | `ai-t300` | Model access: OpenRouter, mixing free and paid models from small to frontier, plus bring-your-own-key | ⚪ | B | — | — | `ask-110`, `ask-210`, `ask-310` |
+| `apps-t100` | Apps runtime: iframe sandbox, a postMessage bridge to the command surface, permissions, an MCP server that wraps the same commands | ⚪ | C | — | design doc TBD | `apps-110`, `apps-120` |
+| `game-t100` | — |
 
 ### 3.2 Tracks
 
@@ -112,6 +116,7 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 - `link-220`: migration flows, starting from the ACS origin data already in the City View.
 - `link-230`: rank countries by a BFS over the largest trade links out of the U.S. That ranking decides which countries get built out in more detail next (subnational data, cities), and later which nations the game starts with.
 
+- `apps-110`, `apps-120`: the apps sidebar and its API/MCP. Code that a spec can't express goes here, in a sandbox.
 - `ask-210`: "make a lens of exports per capita" produces a validated spec that renders and lives in the permalink.
 
 **Exit:** a ranked country list is checked in, and the top 10 have trade and migration links on the map. A user-made spec can be shared by link.
@@ -146,12 +151,20 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 1. A hex grid on a globe: an icosahedral grid (H3-like), or keep a projected grid per region?
 2. How deep to go historically: are decade snapshots enough, or do some decades need yearly data?
 3. Licensing: some trade data (UN Comtrade bulk) has terms that may not allow redistribution in the static `data/` files.
-4. Model runtime and cost: does the user bring their own key, do we run a proxy, or use an in-browser model? This is static hosting today.
-5. Spec safety: a spec is data validated against a schema. Do we ever allow generated code (e.g. sandboxed expressions in a spec), and if so, how far?
-6. How much to rewrite: which imperative features (the 11 advisor views, the art painters) are worth turning into specs, and which stay code?
+4. ~~Model runtime and cost~~ **Provisional:** OpenRouter, mixing free and paid models from small to frontier, plus bring-your-own-key (`ai-t300`).
+5. ~~Spec safety~~ **Provisional:** specs stay data. Code that a spec can't express runs as an app in a sandboxed iframe in the apps sidebar, through the app API/MCP (`apps-110`, `apps-120`).
+6. ~~How much to rewrite~~ **Provisional:** decide case by case. The pilot is one advisor view rewritten as a spec (`spec-t100`).
 7. Where the upstream queue (`docs/UPSTREAM.md`) stops: the world map probably becomes fork-only.
 
-## 7. Doc maintenance
+## 7. Issues
+
+- One issue per epic, titled `<id>: <name>`, labelled `epic`. Its stories are native sub-issues.
+- One issue per track, titled `<id>: <name>`, labelled `Tracking`. Its work items are native sub-issues.
+- Stories, work items and tasks follow the templates in [`tracks/tracks-rubric.md`](tracks/tracks-rubric.md). Keep them
+  regular: each story's ID and acceptance lines also name its e2e test and its telemetry events.
+- Agents working the queue follow [`new/agent-workflow.md`](new/agent-workflow.md).
+
+## 8. Doc maintenance
 
 - Every new epic or track gets its issue first, then a row here.
 - Shipped rows stay as one-liners. Don't renumber IDs.
@@ -159,5 +172,6 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 
 ## Changelog
 
+- v0.3 (2026-12-04): provisional answers to the AI questions: OpenRouter plus BYOK; `apps-110`, `apps-120`, `apps-t100`, `ai-t300`; §7 Issues.
 - v0.2 (2026-12-04): AI-native, declarative north star (§1.1); "With AI" rubric column; `ask-*` epics; `spec-t100`, `ai-t100`, `ai-t200` tracks.
 - v0.1 (2026-12-04): first draft.
