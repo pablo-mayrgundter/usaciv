@@ -1,6 +1,6 @@
 # usaciv roadmap: going global
 
-- **Status:** draft v0.1
+- **Status:** draft v0.2
 - **Date:** 2026-12-04
 - **Owner:** @pablo-mayrgundter
 - **Baseline:** `main` at `247cc74`. Lower-48 hex map, county lenses, cities, resources, freight, City View, advisors.
@@ -16,17 +16,37 @@ The direction: the map grows from the U.S. to the world. First as a country-leve
 linked by trade and migration, then reaching back through time. Over that same span it moves from a visualizer
 toward a strategy game. Every number keeps a public source in the Almanac, as it does now.
 
+### 1.1 North star: AI-native, declarative
+
+This project was built largely by AI from the start, and the product should work the same way. We don't have to
+fully realize this in every design, but it is the direction every epic and track leans toward.
+
+- **In the UX, AI is how you get power.** At each tier you do more by working with AI, not by learning more menus.
+  At 1xx you ask the map ("show wind farms near Texas oil fields") and it sets the lens, filter and camera, with
+  sourced answers. At 2xx you have it build things: a new lens, a link layer, an advisor view, which you can save and
+  share as a permalink. At 3xx it plays alongside you: advisors who reason over the data, opponents, and rule remixes
+  you describe in words. The point is that the user feels their reach grow as they learn to direct the AI.
+- **In the technology, specs over code.** Where a feature can be data, make it data: a declarative schema the app
+  interprets, rather than imperative code for each case. `lenses.json` is already this: a lens is data, a scale, a
+  ramp, a source and a description, with no code. We generalize that to layers, filters, panels, advisor views,
+  pipeline sources and, later, game rules. Specs are what the AI writes and what users remix, and they are safe
+  because they are validated against a schema, not executed.
+- **Two invariants keep this honest:**
+  1. **Everything the UI can do is a command**, with a typed schema, and the URL hash serializes it. Users, AI and
+     permalinks all drive the app the same way. This mostly exists already in the `app.*` API and the hash keys.
+  2. **Every number keeps a source.** AI answers cite the Almanac sources, just as the UI does.
+
 ## 2. Status legend
 
 ⚪ not started · 🟡 in progress · 🟢 shipped · ⏸ parked
 
 ### 2.1 Tier rubric (UX bar)
 
-| Range | Milestone | The bar |
-|---|---|---|
-| 1xx | **Atlas** | Reads right at a glance. The world looks as finished as the U.S. does now: country colours and lenses at the large view, a tooltip and panel for every country, every number sourced. |
-| 2xx | **Explorer** | Fun to dig into. Links between places (trade, migration), switching between 2D and 3D, a time slider, permalinks for all of it. Information density comparable to the trade-partners infographic. |
-| 3xx | **Game** | Playable. A start year, nations with yields and relations, turns, and decisions that feed back into the numbers. |
+| Range | Milestone | The bar | With AI, the user can… |
+|---|---|---|---|
+| 1xx | **Atlas** | Reads right at a glance. The world looks as finished as the U.S. does now: country colours and lenses at the large view, a tooltip and panel for every country, every number sourced. | **Ask:** say what they want to see, and get the view plus a sourced answer. |
+| 2xx | **Explorer** | Fun to dig into. Links between places (trade, migration), switching between 2D and 3D, a time slider, permalinks for all of it. Information density comparable to the trade-partners infographic. | **Make:** have new lenses, layers and views built as specs, then save, remix and share them. |
+| 3xx | **Game** | Playable. A start year, nations with yields and relations, turns, and decisions that feed back into the numbers. | **Play:** play with AI advisors and opponents, and change the rules by describing them. |
 
 A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 
@@ -47,6 +67,9 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 | Connect | `link-230` | Build-out priority: BFS over the largest trading partners, starting from the U.S. | ⚪ | C | `link-t100` | — |
 | Rewind | `time-210` | Decade slider: country stats back to 1950 | ⚪ | E | `hist-t100` | — |
 | Rewind | `time-220` | Back to the world wars: 1910s–1940s economies on that decade's borders | ⚪ | E | `hist-t200` | — |
+| Ask | `ask-110` | Ask the map: natural language to a view (lens, filter, camera, selection), plus a sourced answer | ⚪ | B | `ai-t100`, `ai-t200` | — |
+| Ask | `ask-210` | Make with AI: new lenses, layers and advisor views generated as specs, saved and shared by permalink | ⚪ | C | `spec-t100`, `ai-t100` | — |
+| Ask | `ask-310` | Play with AI: advisors and opponents that reason over the data, rule remixes described in words | ⚪ | F | `game-t100`, `ai-t200` | — |
 | Play | `game-310` | Game setup: nations, yields, relations, a start year | ⚪ | F | `game-t100` | — |
 
 ### 3.2 Tracks
@@ -60,7 +83,10 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 | `globe-t200` | Globe terrain: global DEM tiles, level of detail | ⚪ | Post | — | — | `see-220` |
 | `hist-t100` | Historical series: Maddison Project (GDP and population back to 1820), WDI from 1960, IMF DOTS from 1948 | ⚪ | E | — | — | `time-210` |
 | `hist-t200` | Historical borders: CShapes 2.0 (state borders 1886–2019), Correlates of War trade (1870–2014) | ⚪ | E | — | — | `time-220` |
-| `game-t100` | Game model: nation state, turn loop, yields from real data, relations from trade links | ⚪ | F | — | design doc TBD | `game-310` |
+| `spec-t100` | View specs: generalize the `lenses.json` pattern to layers, filters, panels and advisor views, with JSON Schemas. Builtins become specs where they can | ⚪ | A | — | design doc TBD | `ask-210`; new world lenses start life as specs |
+| `ai-t100` | Command surface: every UI action as a typed command (from the `app.*` API and the hash keys), exposed as tools to a model | ⚪ | B | — | — | `ask-110`, `ask-210` |
+| `ai-t200` | Grounding: retrieval over the `data/` files and `sources.json`, with citations required and checks that numbers match the data | ⚪ | B | — | — | `ask-110`, `ask-310` |
+| `game-t100` | Game model: nation state, turn loop, yields from real data, relations from trade links. Rules as data (specs), so they can be remixed | ⚪ | F | — | design doc TBD | `game-310`, `ask-310` |
 
 ## 4. Plan
 
@@ -68,6 +94,7 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 **Goal:** zoom out past the U.S. and see every country, drawn in the same painted style.
 - `geo-t100`: admin-0 shapes, a world projection, and a coarse hex grid. The U.S. keeps its detailed grid as an inset.
 - `see-110`, `see-120`: country fills, names and borders. Zooming in hands off smoothly to the existing U.S. map.
+- `spec-t100`: write the view-spec schemas now, so the world's lenses and layers are specs from day one.
 
 **Exit:** a permalink at world zoom shows every country labelled and coloured, and zooming in reaches the county hexes with no seam.
 
@@ -75,8 +102,9 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 **Goal:** the world view reads the way the U.S. view does now.
 - `data-t100`: top-line stats per country (population, GDP, GDP per capita, sector mix, trade share), each with its source.
 - `cmp-110`, `cmp-120`: country lenses, the top-bar yields at world scope, a country panel, Almanac pages.
+- `ask-110`: an "Ask" box. The model gets the command tools and the sources, and answers by changing the view and citing numbers.
 
-**Exit:** every country has a panel and at least the Population, Gold (GDP) and Income lenses, all sourced in the Almanac.
+**Exit:** every country has a panel and at least the Population, Gold (GDP) and Income lenses, all sourced in the Almanac. "Show me X" works for any built-in lens, filter or place.
 
 ### Phase C: Links
 **Goal:** see who trades with whom and where people come from.
@@ -84,7 +112,9 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 - `link-220`: migration flows, starting from the ACS origin data already in the City View.
 - `link-230`: rank countries by a BFS over the largest trade links out of the U.S. That ranking decides which countries get built out in more detail next (subnational data, cities), and later which nations the game starts with.
 
-**Exit:** a ranked country list is checked in, and the top 10 have trade and migration links on the map.
+- `ask-210`: "make a lens of exports per capita" produces a validated spec that renders and lives in the permalink.
+
+**Exit:** a ranked country list is checked in, and the top 10 have trade and migration links on the map. A user-made spec can be shared by link.
 
 ### Phase D: Globe
 **Goal:** one button flips between the flat map and a globe, with a continuous animation, not a cut.
@@ -100,7 +130,8 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 
 ### Phase F: Game sketch
 **Goal:** find out what a strategy game looks like at this data density.
-- `game-t100`: a design doc first. Pick a start year (e.g. 1939 or 1950), nations from the `link-230` ranking, and yields and relations from the real data.
+- `game-t100`: a design doc first. Pick a start year (e.g. 1939 or 1950), nations from the `link-230` ranking, and yields and relations from the real data. Rules are specs.
+- `ask-310`: AI advisors and an AI opponent on the same command surface the player uses.
 
 **Exit:** the design doc is agreed, and a throwaway prototype plays a few turns.
 
@@ -115,7 +146,10 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 1. A hex grid on a globe: an icosahedral grid (H3-like), or keep a projected grid per region?
 2. How deep to go historically: are decade snapshots enough, or do some decades need yearly data?
 3. Licensing: some trade data (UN Comtrade bulk) has terms that may not allow redistribution in the static `data/` files.
-4. Where the upstream queue (`docs/UPSTREAM.md`) stops: the world map probably becomes fork-only.
+4. Model runtime and cost: does the user bring their own key, do we run a proxy, or use an in-browser model? This is static hosting today.
+5. Spec safety: a spec is data validated against a schema. Do we ever allow generated code (e.g. sandboxed expressions in a spec), and if so, how far?
+6. How much to rewrite: which imperative features (the 11 advisor views, the art painters) are worth turning into specs, and which stay code?
+7. Where the upstream queue (`docs/UPSTREAM.md`) stops: the world map probably becomes fork-only.
 
 ## 7. Doc maintenance
 
@@ -125,4 +159,5 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 
 ## Changelog
 
+- v0.2 (2026-12-04): AI-native, declarative north star (§1.1); "With AI" rubric column; `ask-*` epics; `spec-t100`, `ai-t100`, `ai-t200` tracks.
 - v0.1 (2026-12-04): first draft.
