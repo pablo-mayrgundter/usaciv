@@ -73,6 +73,10 @@ Cover ids (fixed): 0 none · 1 forest_deciduous · 2 forest_evergreen · 3 fores
 Dominant cover per cell = the largest group among its land samples. A cell is **urban** if NLCD 22+23+24 (developed
 low/med/high) ≥ 30% of land samples. NLCD 21 (developed open space) counts toward grassland.
 
+`projection` (from the next data build on): `{min_x, max_y, margin, lon0, lat0, lat1, lat2}`, the spherical Albers that
+places lon/lat on the map: x = albers_x − min_x + margin, y = max_y − albers_y + margin. Builds made before it fall back to
+`MEASURED_PROJECTION` in `web/js/geo/projection.js`.
+
 ## cities.json
 
 A list sorted by population, descending:
@@ -549,6 +553,32 @@ Freight "trade routes" between FAF5 zones (`faf5`), domestic flows only (`trade_
   < water steps): a drawing aid, not data (FAF assigns no route).
 * Values are FAF model estimates in **million current dollars** (`value_musd`) and **thousand short tons** (`tons_k`), as
   FAF publishes them; say so in the UI. Pipeline-dominated routes (crude, gas) are real and should get their own style.
+
+### countries.json (eager, after the first frame)
+
+Every country's outline for the world view (roadmap `geo-t100`), from Natural Earth 1:110m (`natural_earth_world`;
+Antarctica left out). Built by `pipeline/build/countries.py`. About 160 kB. Without it the map stops at the U.S. as before.
+
+```jsonc
+{
+  "version": 1, "vintage": "Natural Earth v5.1.2 (1:110m)", "sources": ["natural_earth_world"],
+  "lon0": -96,               // the map's central meridian (the U.S. Albers centre)
+  "note": "…",               // longitudes unwrapped around lon0; pop/gdp are rough placeholders
+  "countries": [{
+    "iso3": "CAN", "name": "Canada", "continent": "North America", "subregion": "Northern America",
+    "pop": 37589262, "pop_year": 2019,          // Natural Earth's estimate (CIA World Factbook / World Bank), or null
+    "gdp_musd": 1736425, "gdp_year": 2019,      // million US dollars, or null
+    "mapcolor": 6,                              // Natural Earth MAPCOLOR7, 1..7: neighbours never share one
+    "labelrank": 2,                             // smaller = labelled at a wider zoom
+    "label": [-101.91, 60.32],                  // label point, lon/lat (unwrapped like the rings)
+    "rings": [[lon, lat, lon, lat, …], …]       // closed implicitly, even-odd; 0.01° precision
+  }, …]
+}
+```
+
+Longitudes lie in [lon0 − 180, lon0 + 180] = [−276, 84]: every ring that crosses the back meridian (84°E) is cut
+there, so a projection centred on lon0 can use `lon − lon0` with no wrapping. The pop and GDP figures are placeholders
+until the country data pipeline (`data-t100`); the UI marks them as rough estimates.
 
 ### military.json (eager)
 
