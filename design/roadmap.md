@@ -1,0 +1,128 @@
+# usaciv roadmap: going global
+
+- **Status:** draft v0.1
+- **Date:** 2026-12-04
+- **Owner:** @pablo-mayrgundter
+- **Baseline:** `main` at `247cc74`. Lower-48 hex map, county lenses, cities, resources, freight, City View, advisors.
+
+## 1. Approach
+
+This doc is a planning snapshot. It is meant to stay short and change rarely. Each epic and each track gets a
+tracking issue, and the scope, stories, decisions and status live in that issue and its sub-issues. Implementation
+detail goes in issues or in `design/*.md` design docs. When something ships, update its row here and close its issue
+at the same time.
+
+The direction: the map grows from the U.S. to the world. First as a country-level atlas, then as a 3D globe, then
+linked by trade and migration, then reaching back through time. Over that same span it moves from a visualizer
+toward a strategy game. Every number keeps a public source in the Almanac, as it does now.
+
+## 2. Status legend
+
+⚪ not started · 🟡 in progress · 🟢 shipped · ⏸ parked
+
+### 2.1 Tier rubric (UX bar)
+
+| Range | Milestone | The bar |
+|---|---|---|
+| 1xx | **Atlas** | Reads right at a glance. The world looks as finished as the U.S. does now: country colours and lenses at the large view, a tooltip and panel for every country, every number sourced. |
+| 2xx | **Explorer** | Fun to dig into. Links between places (trade, migration), switching between 2D and 3D, a time slider, permalinks for all of it. Information density comparable to the trade-partners infographic. |
+| 3xx | **Game** | Playable. A start year, nations with yields and relations, turns, and decisions that feed back into the numbers. |
+
+A row's ID shows its tier, so `see-110` is part of the Atlas bar.
+
+## 3. Status overview
+
+### 3.1 Epics
+
+| Verb | ID | Name | Status | Phase | Tracks | Issue |
+|---|---|---|---|---|---|---|
+| See | `see-110` | World map, country level, in the current 2D style | ⚪ | A | `geo-t100` | — |
+| See | `see-120` | U.S. stays the detailed region: seamless zoom from world to the county hexes | ⚪ | A | `geo-t100` | — |
+| See | `see-210` | 3D globe with a fluid 2D↔3D transition (as in netmap) | ⚪ | D | `globe-t100` | — |
+| See | `see-220` | Real terrain (DEM) on a WGS84 globe | ⚪ | Post | `globe-t200` | — |
+| Compare | `cmp-110` | Country stats colouring the map at the large view, like U.S. states today | ⚪ | B | `data-t100` | — |
+| Compare | `cmp-120` | Country panel and Almanac pages (top-line economy, people, sources) | ⚪ | B | `data-t100` | — |
+| Connect | `link-210` | Trade-partner links: arcs, top partner per place, infographic-level density | ⚪ | C | `link-t100` | — |
+| Connect | `link-220` | Migration links: existing ACS foreign-born origins tied to the origin countries | ⚪ | C | `link-t100` | — |
+| Connect | `link-230` | Build-out priority: BFS over the largest trading partners, starting from the U.S. | ⚪ | C | `link-t100` | — |
+| Rewind | `time-210` | Decade slider: country stats back to 1950 | ⚪ | E | `hist-t100` | — |
+| Rewind | `time-220` | Back to the world wars: 1910s–1940s economies on that decade's borders | ⚪ | E | `hist-t200` | — |
+| Play | `game-310` | Game setup: nations, yields, relations, a start year | ⚪ | F | `game-t100` | — |
+
+### 3.2 Tracks
+
+| ID | Name | Status | Phase | Issue | Docs | Unblocks |
+|---|---|---|---|---|---|---|
+| `geo-t100` | World geometry: Natural Earth admin-0, a world projection, a coarse world hex grid alongside the U.S. grid | ⚪ | A | — | — | `see-110`, `see-120`, `cmp-110` |
+| `data-t100` | Country data pipeline: World Bank WDI, IMF WEO, CIA World Factbook, UN population. Same contract style as `docs/DATA_CONTRACTS.md` | ⚪ | B | — | — | `cmp-110`, `cmp-120` |
+| `link-t100` | Link data: bilateral trade (IMF DOTS, UN Comtrade or CEPII BACI), U.S. metro exports (ITA), migration (UN DESA migrant stock, ACS) | ⚪ | C | — | — | `link-210`–`230` |
+| `globe-t100` | Renderer: projection abstraction, globe view, animated morph between flat and globe | ⚪ | D | — | design doc TBD | `see-210` |
+| `globe-t200` | Globe terrain: global DEM tiles, level of detail | ⚪ | Post | — | — | `see-220` |
+| `hist-t100` | Historical series: Maddison Project (GDP and population back to 1820), WDI from 1960, IMF DOTS from 1948 | ⚪ | E | — | — | `time-210` |
+| `hist-t200` | Historical borders: CShapes 2.0 (state borders 1886–2019), Correlates of War trade (1870–2014) | ⚪ | E | — | — | `time-220` |
+| `game-t100` | Game model: nation state, turn loop, yields from real data, relations from trade links | ⚪ | F | — | design doc TBD | `game-310` |
+
+## 4. Plan
+
+### Phase A: The world on the map
+**Goal:** zoom out past the U.S. and see every country, drawn in the same painted style.
+- `geo-t100`: admin-0 shapes, a world projection, and a coarse hex grid. The U.S. keeps its detailed grid as an inset.
+- `see-110`, `see-120`: country fills, names and borders. Zooming in hands off smoothly to the existing U.S. map.
+
+**Exit:** a permalink at world zoom shows every country labelled and coloured, and zooming in reaches the county hexes with no seam.
+
+### Phase B: Country numbers
+**Goal:** the world view reads the way the U.S. view does now.
+- `data-t100`: top-line stats per country (population, GDP, GDP per capita, sector mix, trade share), each with its source.
+- `cmp-110`, `cmp-120`: country lenses, the top-bar yields at world scope, a country panel, Almanac pages.
+
+**Exit:** every country has a panel and at least the Population, Gold (GDP) and Income lenses, all sourced in the Almanac.
+
+### Phase C: Links
+**Goal:** see who trades with whom and where people come from.
+- `link-210`: arcs to each place's top export partner. The reference for density is the "U.S. cities and their biggest export partners" infographic: a partner flag per metro, sized by value.
+- `link-220`: migration flows, starting from the ACS origin data already in the City View.
+- `link-230`: rank countries by a BFS over the largest trade links out of the U.S. That ranking decides which countries get built out in more detail next (subnational data, cities), and later which nations the game starts with.
+
+**Exit:** a ranked country list is checked in, and the top 10 have trade and migration links on the map.
+
+### Phase D: Globe
+**Goal:** one button flips between the flat map and a globe, with a continuous animation, not a cut.
+- `globe-t100`: a projection layer under the renderer. Interpolate the projection for the morph (as in netmap).
+
+**Exit:** the 2D↔3D switch animates smoothly at 60 fps on a laptop, and the permalink keeps the mode.
+
+### Phase E: Time
+**Goal:** move a slider decade by decade and watch the world economy change, back to the world wars.
+- `hist-t100`: decade series from Maddison and WDI. `hist-t200`: borders for each decade, and historical trade.
+
+**Exit:** 1940, 1970 and 2020 each render with that decade's borders and sourced GDP and population.
+
+### Phase F: Game sketch
+**Goal:** find out what a strategy game looks like at this data density.
+- `game-t100`: a design doc first. Pick a start year (e.g. 1939 or 1950), nations from the `link-230` ranking, and yields and relations from the real data.
+
+**Exit:** the design doc is agreed, and a throwaway prototype plays a few turns.
+
+## 5. Post-MVP backlog
+
+1. Real DEM terrain on the globe (`see-220`).
+2. Subnational detail (provinces and cities) for the top-ranked countries.
+3. Pre-1900 history.
+
+## 6. Open questions
+
+1. A hex grid on a globe: an icosahedral grid (H3-like), or keep a projected grid per region?
+2. How deep to go historically: are decade snapshots enough, or do some decades need yearly data?
+3. Licensing: some trade data (UN Comtrade bulk) has terms that may not allow redistribution in the static `data/` files.
+4. Where the upstream queue (`docs/UPSTREAM.md`) stops: the world map probably becomes fork-only.
+
+## 7. Doc maintenance
+
+- Every new epic or track gets its issue first, then a row here.
+- Shipped rows stay as one-liners. Don't renumber IDs.
+- Detail goes in issues and design docs, not here.
+
+## Changelog
+
+- v0.1 (2026-12-04): first draft.
