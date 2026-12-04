@@ -513,6 +513,9 @@ def build() -> None:
             "width": round(width, 1),
             "height": round(height, 1),
             "margin": MARGIN_KM,
+            # Albers offsets (km): map x = albers_x - min_x + margin, map y = max_y - albers_y + margin. The browser
+            # needs them to place lon/lat data (countries.json) on the hex map.
+            "projection": {**proj.to_dict(), "lon0": -96.0, "lat0": 37.5, "lat1": 29.5, "lat2": 45.5},
             "owner": owner,
             "county": county,
             "elev": elev,

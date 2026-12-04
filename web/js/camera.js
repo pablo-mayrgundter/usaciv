@@ -21,6 +21,7 @@ export class Camera {
     this.zoomTarget = null; // {scale, sx, sy}: eased wheel/keyboard zoom around a screen anchor
     this.flight = null; // {path, x1, y1, s1, t, ms}
     this.pan = { x: 0, y: 0 }; // keyboard panning, screen px per second
+    this.bounds = null; // where the centre may go (map km); null = the U.S. map. Set by the world view.
   }
 
   resize(w, h) {
@@ -142,9 +143,11 @@ export class Camera {
     return this.moving;
   }
 
+  // The centre stays inside `bounds` ({x0, y0, x1, y1}, map km) when set, else inside the U.S. map.
   clamp() {
-    this.x = Math.min(this.worldW, Math.max(0, this.x));
-    this.y = Math.min(this.worldH, Math.max(0, this.y));
+    const b = this.bounds;
+    this.x = Math.min(b ? b.x1 : this.worldW, Math.max(b ? b.x0 : 0, this.x));
+    this.y = Math.min(b ? b.y1 : this.worldH, Math.max(b ? b.y0 : 0, this.y));
   }
 
   view() {

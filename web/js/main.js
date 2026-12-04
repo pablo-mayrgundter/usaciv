@@ -14,6 +14,8 @@ import { Minimap } from "./ui/minimap.js";
 import { icon } from "./ui/icon.js";
 import { initSearch } from "./app/search.js";
 import { createResourceMenu } from "./ui/resourceMenu.js";
+import { createWorldLayer, countryTooltip } from "./render/worldLayer.js";
+import { createProjections, MEASURED_PROJECTION } from "./geo/projection.js";
 import { createEmitter, createHashState, createModes, createUi, createMapToggles } from "./app/api.js";
 import { drawHighlight, drawOverlays, invalidateHighlight, highlightBounds } from "./render/overlays.js";
 import { resourceFilterSig, layerActive, layerError, Z as LAYER_Z } from "./render/map.js";
@@ -57,6 +59,10 @@ async function main() {
   ]);
   const lensFile = lenses && Array.isArray(lenses.lenses) ? lenses : { vintage: "", groups: [], lenses: [] };
   const w = prepareWorld(world, cities, { resources });
+  // The world beyond the U.S. map (render/worldLayer.js), once countries.json has loaded; blendNow is this frame's
+  // world ↔ U.S. blend ({t: 0 world … 1 U.S., hex: hex map opacity}).
+  let worldLayer = null;
+  let blendNow = { t: 1, hex: 1 };
   const state = {
     cities, lens: null, band: null, hoverCell: -1, selectedCity: null, selectedState: null, showResources: !!w.resources,
     highlight: null, // {cells?, cities?, states?, resources?, dimOthers?, color?} (render/overlays.js)
@@ -232,8 +238,35 @@ async function main() {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
+    blendNow = worldLayer ? worldLayer.blend(cam.scale, cam.fitScale) : { t: 1, hex: 1 };
+    const hexA = blendNow.hex;
+    if (worldLayer) {
+      worldLayer.draw(ctx, cam, blendNow.t);
+      // Zoomed out, the centre may roam the whole world; at U.S. zoom it stays on the U.S. map.
+      const wb = worldLayer.worldBox, u = 1 - hexA;
+      cam.bounds = { x0: wb.x0 * u, y0: wb.y0 * u, x1: cam.worldW + (wb.x1 - cam.worldW) * u, y1: cam.worldH + (wb.y1 - cam.worldH) * u };
+    }
     const [dx, dy] = cam.toScreen(vp.x0, vp.y0);
-    ctx.drawImage(cache.cv, dx, dy, vp.cssW * k, vp.cssH * k);
+    if (hexA > 0) {
+      ctx.save();
+      if (worldLayer) {
+        // The cache paints ocean over the whole view; with the world drawn underneath, keep it to the U.S. map.
+        const [rx0, ry0] = cam.toScreen(0, 0), [rx1, ry1] = cam.toScreen(cam.worldW, cam.worldH);
+        ctx.beginPath();
+        ctx.rect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+        ctx.clip();
+      }
+      ctx.globalAlpha = hexA;
+      ctx.drawImage(cache.cv, dx, dy, vp.cssW * k, vp.cssH * k);
+      ctx.restore();
+    }
+    if (hexA <= 0.02) {
+      hits = [];
+      minimap.draw();
+      record(perf.frame, performance.now() - t0);
+      return;
+    }
+    ctx.globalAlpha = hexA;
 
     const s = cam.scale;
     ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (cam.w / 2 - cam.x * s), dpr * (cam.h / 2 - cam.y * s));
@@ -247,6 +280,7 @@ async function main() {
     hits = drawBanners(ctx, cam, w, state, nation.yields, nation);
     if (overlays.length) drawOverlays(ctx, cam, overlays, app, { dpr, zMin: 100 });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
     minimap.draw();
     record(perf.frame, performance.now() - t0);
   }
@@ -324,7 +358,7 @@ async function main() {
     const base = fs * (isPortraitPhone() ? 0.9 : 0.6);
     const d = dockState();
     const docked = d.open ? fitIn(visibleArea(false, d), 0.08) * 0.9 : Infinity;
-    cam.minScale = Math.min(base, docked);
+    cam.minScale = Math.min(base, docked, worldLayer ? worldLayer.fitScale(cam.w, cam.h) : Infinity);
   }
   // Centre and scale of the home view.
   function homeView() {
@@ -914,6 +948,12 @@ async function main() {
   let pendingTap = 0;
 
   function hover(mx, my) {
+    if (worldLayer && blendNow.hex < 0.5) {
+      const c = worldLayer.hit(mx, my);
+      if (c) showHtmlTooltip(mx, my, countryTooltip(c));
+      else hideTooltip();
+      return;
+    }
     const city = hitCity(mx, my);
     const cell = cellAt(mx, my);
     if (cell !== state.hoverCell) {
@@ -1000,6 +1040,11 @@ async function main() {
       return;
     }
     lastTap = { t: now, x: mx, y: my };
+    // Zoomed out to the world: a click on the U.S. goes back to the U.S. map; other countries have no panel yet.
+    if (worldLayer && blendNow.hex < 0.5) {
+      if (worldLayer.hit(mx, my)?.iso3 === "USA") app.home();
+      return;
+    }
     // Resolve the target from the release position now; act once we know it was not a double click.
     const cell = cellAt(mx, my);
     const banner = hitCity(mx, my);
@@ -1261,6 +1306,14 @@ async function main() {
   setTimeout(kickEager, 400);
   // Extensions load after the first frame is on its way; a missing extension folder is fine.
   installExtensions(app);
+  // The world view: countries.json (optional; without it the map stops at the U.S. as before).
+  loadData("countries").then((d) => {
+    if (!d?.countries?.length) return;
+    worldLayer = createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION));
+    app.world = worldLayer;
+    updateMinScale();
+    requestDraw();
+  }).catch((err) => console.warn("world view: countries.json failed to load", err));
 }
 
 main().catch((err) => {
