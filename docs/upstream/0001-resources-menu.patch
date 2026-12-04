@@ -1,0 +1,431 @@
+From fe94b480f2931a4d6b0e243609ea253607bc8a39 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 00:32:11 +0000
+Subject: [PATCH] Resources menu: per-type and per-group checkboxes with Select
+ all / none
+
+The dock's Resources button now opens a popup instead of only toggling:
+a master show switch (still bound to R), a checkbox per resource type
+grouped into Fossil & nuclear power, Renewables & storage, Oil & gas and
+Mines (group boxes are tri-state), and Select all / Select none buttons.
+
+The selection drives the existing state.resourceFilter, so the map,
+hover tooltips and advisors all agree, and it is kept in the URL hash
+(res=off | res=<ids> | res=none) so permalinks carry it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017nj2dVapCW2CoRbQbkyM91
+---
+ web/css/style.css         |  23 +++++
+ web/index.html            |   2 +-
+ web/js/app/help.js        |   2 +-
+ web/js/main.js            |  33 +++----
+ web/js/ui/pedia.js        |   3 +-
+ web/js/ui/resourceMenu.js | 203 ++++++++++++++++++++++++++++++++++++++
+ web/js/ui/tooltip.js      |   8 +-
+ 7 files changed, 248 insertions(+), 26 deletions(-)
+ create mode 100644 web/js/ui/resourceMenu.js
+
+diff --git a/web/css/style.css b/web/css/style.css
+index 6802f89..d86ce4a 100644
+--- a/web/css/style.css
++++ b/web/css/style.css
+@@ -372,6 +372,27 @@ body.panel-open #lens-area { right: calc(394px + var(--dock-right, 0px)); }
+ .ml-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--ink-dim); transition: left .12s; }
+ .ml-row.on .ml-switch { background: #5a4a24; border-color: var(--gold-bright); }
+ .ml-row.on .ml-switch::after { left: 14px; background: var(--gold-bright); }
++/* Resources menu (ui/resourceMenu.js): a master switch, a checkbox per resource type in groups, All / None. */
++.res-toggle { position: relative; }
++.res-toggle .ml-count { min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--gold); color: #1a1208;
++  font-size: 10px; line-height: 15px; text-align: center; }
++.res-pop { width: 270px; max-height: min(70vh, 560px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
++.res-pop .rm-show { border-bottom: 1px solid var(--line); flex: none; }
++.rm-title { font: normal 11px var(--serif); letter-spacing: .18em; text-transform: uppercase; color: var(--gold); }
++.rm-list { overflow-y: auto; flex: 1; min-height: 0; padding: 2px 0 4px; }
++.rm-list.off { opacity: .5; }
++.rm-group + .rm-group { border-top: 1px solid rgba(201,164,92,.15); }
++.rm-row { display: flex; align-items: center; gap: 8px; padding: 4px 12px; min-height: 28px; cursor: pointer; font-size: 12.5px; color: var(--ink-dim); }
++.rm-row:hover, .rm-row:focus-within { background: rgba(201,164,92,.1); }
++.rm-row.on { color: var(--ink); }
++.rm-row input { margin: 0; flex: none; width: 14px; height: 14px; accent-color: var(--gold-bright); cursor: pointer; }
++.rm-ghead { padding-top: 7px; font-weight: 600; color: var(--gold); }
++.rm-ghead.on { color: var(--gold-bright); }
++.rm-type { padding-left: 30px; }
++.rm-n { font-size: 11px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
++.rm-foot { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); flex: none; }
++.rm-btn { flex: 1; justify-content: center; }
++.rm-btn:disabled { opacity: .45; cursor: default; }
+ /* The details toggle only matters beside a docked dashboard (advisors), where the legend is a compact strip at the
+    top right of the map instead of a card over the south-east. */
+ .lg-more { display: none; width: 20px; height: 20px; font-size: 14px; line-height: 1; }
+@@ -497,6 +518,8 @@ body.panel-open #lens-area { right: calc(394px + var(--dock-right, 0px)); }
+   .res-toggle span, .lens-more span:not(.caret) { display: none; }
+   .map-layers-pop { margin: 0 8px; width: auto; align-self: stretch; }
+   .ml-row { min-height: 42px; }
++  .res-pop { max-height: 60vh; }
++  .rm-row { min-height: 38px; }
+   .legend { width: auto; margin: 0 8px; }
+   .legend .desc { display: none; }
+   .lens-picker { width: auto; margin: 0 8px; max-height: 60vh; }
+diff --git a/web/index.html b/web/index.html
+index b546095..7352f63 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -54,7 +54,7 @@
+     <div id="lens-picker" class="panel lens-picker" hidden role="dialog" aria-label="Choose a lens"></div>
+     <div id="legend" class="panel legend" hidden role="group" aria-label="Lens legend"></div>
+     <div id="lens-dock" class="panel lens-dock" role="toolbar" aria-label="Map lenses">
+-      <button id="btn-res" class="lens-btn res-toggle" aria-pressed="true" aria-label="Resources on tiles (R)" title="Show or hide resources on tiles (R)" hidden></button>
++      <button id="btn-res" class="lens-btn res-toggle" aria-label="Resources" title="Resources: choose which kinds are shown on the tiles (R shows or hides them all)" hidden></button>
+       <div id="lens-quick" class="lens-quick"></div>
+       <button id="btn-lenses" class="lens-btn lens-more" aria-haspopup="dialog" aria-expanded="false" aria-controls="lens-picker"></button>
+     </div>
+diff --git a/web/js/app/help.js b/web/js/app/help.js
+index 6e4bfbd..e88f2e8 100644
+--- a/web/js/app/help.js
++++ b/web/js/app/help.js
+@@ -18,7 +18,7 @@ const ROWS = [
+     [["/", `${MOD} K`], "Search cities and states"],
+     [["L", "Shift L"], "Next / previous lens"],
+     [["Legend"], "Hover or drag the scale to show only that range"],
+-    [["R"], "Show or hide resources"],
++    [["R"], "Show or hide resources (the Resources button picks which kinds)"],
+   ]],
+   ["Panels", [
+     [["?"], "This help"],
+diff --git a/web/js/main.js b/web/js/main.js
+index 47d9f14..9a563de 100644
+--- a/web/js/main.js
++++ b/web/js/main.js
+@@ -13,6 +13,7 @@ import { initYieldReports } from "./ui/yieldReport.js";
+ import { Minimap } from "./ui/minimap.js";
+ import { icon } from "./ui/icon.js";
+ import { initSearch } from "./app/search.js";
++import { createResourceMenu } from "./ui/resourceMenu.js";
+ import { createEmitter, createHashState, createModes, createUi, createMapToggles } from "./app/api.js";
+ import { drawHighlight, drawOverlays, invalidateHighlight, highlightBounds } from "./render/overlays.js";
+ import { resourceFilterSig, layerActive, layerError, Z as LAYER_Z } from "./render/map.js";
+@@ -817,20 +818,13 @@ async function main() {
+ 
+   // --- resources toggle + minimap toggle -------------------------------------------------------------------------
+   const resBtn = document.getElementById("btn-res");
+-  if (resBtn) {
+-    resBtn.hidden = !w.resources;
+-    resBtn.innerHTML = `${icon("resources", "⛏️", { size: 15 })}<span>Resources</span>`;
+-    const sync = () => {
+-      resBtn.classList.toggle("active", state.showResources);
+-      resBtn.setAttribute("aria-pressed", String(state.showResources));
+-    };
+-    resBtn.onclick = () => {
+-      state.showResources = !state.showResources;
+-      sync();
+-      requestDraw();
+-    };
+-    sync();
+-  }
++  if (resBtn) resBtn.hidden = !w.resources;
++  // The Resources button opens a menu of resource kinds (checkboxes per type and group); R shows or hides them all.
++  const resMenu = createResourceMenu({
++    btn: resBtn, area: document.getElementById("lens-area"), w, state,
++    hash: { register: url.register, schedule: url.schedule },
++    onChange: () => requestDraw(),
++  });
+   const mmBtn = document.getElementById("btn-minimap");
+   if (mmBtn) {
+     mmBtn.innerHTML = icon("terrain", "🗺️", { size: 18 });
+@@ -937,7 +931,7 @@ async function main() {
+     }
+     if (city) showCityTooltip(mx, my, city);
+     else if (tip != null && tip !== "") showHtmlTooltip(mx, my, tip);
+-    else if (cell >= 0) showCellTooltip(mx, my, w, cell, state.lens, state.showResources);
++    else if (cell >= 0) showCellTooltip(mx, my, w, cell, state.lens, state.showResources, state.resourceFilter);
+     else hideTooltip();
+     if (events.has("hover")) emitHover(cell, city || w.cityByCell.get(cell) || null, hitResource(mx, my), mx, my, lh);
+   }
+@@ -1091,6 +1085,7 @@ async function main() {
+     if (reports.isOpen) return reports.close();
+     if (dock.pickerOpen) return dock.closePicker();
+     if (mapToggles.isOpen) return mapToggles.close();
++    if (resMenu?.isOpen) return resMenu.close();
+     if (pedia.isOpen) return pedia.close();
+     if (modes.escape()) return; // the active mode (e.g. the City view) goes before the panels
+     if (events.emit("escape", {})) return;
+@@ -1122,7 +1117,7 @@ async function main() {
+       const all = [null, ...lensFile.lenses];
+       const step = e.shiftKey ? -1 : 1;
+       setLens(all[(all.indexOf(state.lens) + step + all.length) % all.length]);
+-    } else if (k === "r" && w.resources) resBtn?.click();
++    } else if (k === "r" && w.resources) resMenu?.toggleShow();
+   });
+   window.addEventListener("keyup", (e) => {
+     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+@@ -1200,10 +1195,8 @@ async function main() {
+     },
+     setHighlight(h) { state.highlight = h || null; requestDraw(); },
+     highlightBounds: (h = state.highlight) => highlightBounds(w, h),
+-    setResourceFilter(f) { state.resourceFilter = f || null; requestDraw(); },
+-    setShowResources(on) {
+-      if (!!on !== state.showResources && w.resources) resBtn?.click();
+-    },
++    setResourceFilter(f) { state.resourceFilter = f || null; resMenu?.refresh(); requestDraw(); },
++    setShowResources(on) { resMenu?.setShow(on); },
+     // selection, lenses, camera
+     selectCity(city, { fly = true } = {}) {
+       if (typeof city === "string") city = cityById.get(city) || null;
+diff --git a/web/js/ui/pedia.js b/web/js/ui/pedia.js
+index 5d366f2..fc1103f 100644
+--- a/web/js/ui/pedia.js
++++ b/web/js/ui/pedia.js
+@@ -107,7 +107,8 @@ export function initPedia(data) {
+       ${h2("resources", "⛏️", "Resources")}
+       <p>Resources mark the country's biggest power plants, mines and oil &amp; gas fields on the tiles where they are.
+       Only meaningful sites are shown: each type's threshold is in its description. When zoomed out, a hex shows its
+-      highest-ranked resource; zoom in to see more. Press <b>R</b> to show or hide them.</p>
++      highest-ranked resource; zoom in to see more. The <b>Resources</b> button in the lens dock picks which kinds are
++      shown, by type or by group; press <b>R</b> to show or hide them all.</p>
+       ${cats.map((c) => `<h4>${esc(CATEGORY[c] || c)}</h4><table class="res-table">
+         <tr><th></th><th>Type</th><th>What counts</th><th>Sites</th></tr>
+         ${r.types.filter((t) => (t.category || "other") === c).map((t) => `<tr>
+diff --git a/web/js/ui/resourceMenu.js b/web/js/ui/resourceMenu.js
+new file mode 100644
+index 0000000..bd5f7a6
+--- /dev/null
++++ b/web/js/ui/resourceMenu.js
+@@ -0,0 +1,203 @@
++// The Resources menu: the dock's Resources button opens a popup with a switch to show resources at all, a checkbox
++// for every resource type, a checkbox for each group of types (checked, unchecked or mixed), and All / None.
++//
++//   createResourceMenu({btn, area, w, state, hash, onChange}) → {toggleShow(), setShow(on), close(), isOpen, refresh()}
++//
++// The type selection lives in state.resourceFilter.types (a Set of type ids; no `types` = every type), the same
++// filter advisors set, so the menu always shows what the map draws; other filter fields (minValue) are kept.
++// state.showResources is the master switch (also the R key).
++//
++// URL hash key `res` (written only while something differs from the default "shown, every type"):
++//   res=off                 resources hidden
++//   res=nuclear,hydro       only these types
++//   res=none                shown, but no type selected
++import { esc, int } from "../format.js";
++import { glyph } from "./icon.js";
++
++// Groups in the menu, in order. Types not listed fall into a group named after their resources.json category.
++const GROUPS = [
++  { id: "power", label: "Fossil & nuclear power", types: ["nuclear", "coal_plant", "gas_plant"] },
++  { id: "renew", label: "Renewables & storage", types: ["hydro", "pumped_storage", "geothermal", "wind", "solar", "battery"] },
++  { id: "oilgas", label: "Oil & gas", types: ["oil", "gas"] },
++  { id: "mines", label: "Mines", category: "mineral" },
++];
++const CATEGORY_LABEL = { energy: "Energy", mineral: "Mines", agri: "Agriculture", other: "Other" };
++
++/** Group the resource types for the menu: [{id, label, types: [type, …]}], empty groups left out. */
++export function groupResourceTypes(types) {
++  const out = GROUPS.map((g) => ({ id: g.id, label: g.label, types: [] }));
++  const byId = new Map(out.map((g) => [g.id, g]));
++  for (const t of types) {
++    let g = GROUPS.find((x) => x.types?.includes(t.id)) || GROUPS.find((x) => x.category && x.category === t.category);
++    if (g) g = byId.get(g.id);
++    else {
++      const cat = t.category || "other";
++      g = byId.get(`cat-${cat}`);
++      if (!g) {
++        g = { id: `cat-${cat}`, label: CATEGORY_LABEL[cat] || cat, types: [] };
++        out.push(g);
++        byId.set(g.id, g);
++      }
++    }
++    g.types.push(t);
++  }
++  return out.filter((g) => g.types.length);
++}
++
++export function createResourceMenu({ btn, area, w, state, hash, onChange }) {
++  const res = w.resources;
++  if (!btn || !res) return null;
++  const allIds = res.types.map((t) => t.id);
++  const groups = groupResourceTypes(res.types);
++  const count = new Map();
++  for (const list of res.byCell.values()) for (const it of list) count.set(it.type, (count.get(it.type) || 0) + 1);
++
++  // --- selection (in state.resourceFilter) ---
++  const selected = () => state.resourceFilter?.types || null; // null = every type
++  const isOn = (id) => { const s = selected(); return !s || s.has(id); };
++  const nOn = () => allIds.filter(isOn).length;
++  function setTypes(set) {
++    // Every type selected = no type filter at all (so the cache key and the URL stay at their defaults).
++    const all = set && allIds.every((id) => set.has(id));
++    const { types: _old, ...rest } = state.resourceFilter || {};
++    const f = all || !set ? rest : { ...rest, types: new Set(set) };
++    state.resourceFilter = Object.keys(f).length ? f : null;
++  }
++  const current = () => new Set(allIds.filter(isOn));
++
++  // --- URL ---
++  const parse = (v) => new Set(String(v).split(",").map((s) => s.trim()).filter((id) => allIds.includes(id)));
++  hash?.register("res", {
++    get() {
++      if (!state.showResources) return "off";
++      const n = nOn();
++      if (n === allIds.length) return null;
++      return n ? allIds.filter(isOn).join(",") : "none";
++    },
++    set(v) {
++      if (v == null) { state.showResources = true; setTypes(null); }
++      else if (v === "off") state.showResources = false;
++      else { state.showResources = true; setTypes(v === "none" ? new Set() : parse(v)); }
++      render();
++      onChange?.();
++    },
++  });
++
++  // --- DOM ---
++  btn.setAttribute("aria-haspopup", "dialog");
++  btn.setAttribute("aria-expanded", "false");
++  btn.setAttribute("aria-controls", "res-pop");
++  btn.removeAttribute("aria-pressed");
++  btn.title = "Resources: choose which kinds are shown on the tiles (R shows or hides them all)";
++  const pop = document.createElement("div");
++  pop.id = "res-pop";
++  pop.className = "panel map-layers-pop res-pop";
++  pop.hidden = true;
++  pop.setAttribute("role", "dialog");
++  pop.setAttribute("aria-label", "Resources shown on the map");
++  (area || document.body).insertBefore(pop, (area || document.body).firstChild);
++  let restoreFocus = null;
++
++  function changed() {
++    render();
++    onChange?.();
++    hash?.schedule?.();
++  }
++
++  btn.onclick = () => (pop.hidden ? open() : close());
++  pop.addEventListener("change", (e) => {
++    const box = e.target.closest("input[type=checkbox]");
++    if (!box) return;
++    const sel = current();
++    if (box.dataset.type) {
++      if (box.checked) sel.add(box.dataset.type);
++      else sel.delete(box.dataset.type);
++    } else if (box.dataset.group) {
++      const g = groups.find((x) => x.id === box.dataset.group);
++      for (const t of g?.types || []) box.checked ? sel.add(t.id) : sel.delete(t.id);
++    }
++    setTypes(sel);
++    // Picking a kind of resource while they are hidden shows them.
++    if (box.checked) state.showResources = true;
++    changed();
++  });
++  pop.addEventListener("click", (e) => {
++    const b = e.target.closest("[data-act]");
++    if (!b) return;
++    const act = b.dataset.act;
++    if (act === "show") state.showResources = !state.showResources;
++    else if (act === "all") { setTypes(null); state.showResources = true; }
++    else if (act === "none") setTypes(new Set());
++    changed();
++    pop.querySelector(`[data-act="${act}"]`)?.focus();
++  });
++  document.addEventListener("pointerdown", (e) => {
++    if (!pop.hidden && !pop.contains(e.target) && !btn.contains(e.target)) close(false);
++  });
++
++  function renderButton() {
++    const n = nOn();
++    const on = state.showResources;
++    btn.classList.toggle("active", on && n > 0);
++    const label = !on ? "hidden" : n === allIds.length ? "all shown" : `${n} of ${allIds.length} kinds shown`;
++    btn.setAttribute("aria-label", `Resources (${label})`);
++    const badge = on && n < allIds.length ? `<b class="ml-count">${n}</b>` : "";
++    btn.innerHTML = `${glyph({ icon: "resources", emoji: "⛏️" }, 15)}<span>Resources</span>${badge}`;
++  }
++
++  function render() {
++    renderButton();
++    if (pop.hidden) return;
++    const show = state.showResources;
++    const n = nOn();
++    const row = (t) => {
++      const on = isOn(t.id);
++      return `<label class="rm-row rm-type${on ? " on" : ""}" title="${esc(t.description || t.name)}">
++        <input type="checkbox" data-type="${esc(t.id)}"${on ? " checked" : ""}>
++        <span class="ml-ic" style="color:${esc(t.color || "#efe4c6")}">${glyph(t, 15)}</span>
++        <span class="ml-lbl">${esc(t.name)}</span><span class="rm-n">${int(count.get(t.id) || 0)}</span></label>`;
++    };
++    pop.innerHTML = `
++      <button type="button" class="ml-row rm-show${show ? " on" : ""}" role="switch" aria-checked="${show}" data-act="show"
++        title="Show or hide every resource (R)"><span class="ml-lbl rm-title">Resources</span><span class="ml-switch" aria-hidden="true"></span></button>
++      <div class="rm-list${show ? "" : " off"}">
++      ${groups.map((g) => {
++        const k = g.types.filter((t) => isOn(t.id)).length;
++        return `<div class="rm-group" role="group" aria-label="${esc(g.label)}">
++          <label class="rm-row rm-ghead${k ? " on" : ""}"><input type="checkbox" data-group="${esc(g.id)}"${k === g.types.length ? " checked" : ""}
++            data-mixed="${k > 0 && k < g.types.length}"><span class="ml-lbl">${esc(g.label)}</span><span class="rm-n">${k}/${g.types.length}</span></label>
++          ${g.types.map(row).join("")}</div>`;
++      }).join("")}
++      </div>
++      <div class="rm-foot">
++        <button type="button" class="btn rm-btn" data-act="all"${show && n === allIds.length ? " disabled" : ""}>Select all</button>
++        <button type="button" class="btn rm-btn" data-act="none"${n === 0 ? " disabled" : ""}>Select none</button>
++      </div>`;
++    for (const box of pop.querySelectorAll("[data-mixed=true]")) box.indeterminate = true;
++  }
++
++  function open() {
++    restoreFocus = document.activeElement;
++    pop.hidden = false;
++    btn.setAttribute("aria-expanded", "true");
++    render();
++    pop.querySelector("[data-act=show]")?.focus();
++  }
++  function close(restore = true) {
++    if (pop.hidden) return false;
++    pop.hidden = true;
++    btn.setAttribute("aria-expanded", "false");
++    if (restore) (restoreFocus && document.contains(restoreFocus) ? restoreFocus : btn).focus();
++    return true;
++  }
++
++  render();
++  return {
++    toggleShow() { state.showResources = !state.showResources; changed(); },
++    setShow(on) { if (!!on !== state.showResources) { state.showResources = !!on; changed(); } },
++    close,
++    get isOpen() { return !pop.hidden; },
++    refresh: render,
++    groups,
++  };
++}
+diff --git a/web/js/ui/tooltip.js b/web/js/ui/tooltip.js
+index e632202..747c7f4 100644
+--- a/web/js/ui/tooltip.js
++++ b/web/js/ui/tooltip.js
+@@ -2,12 +2,13 @@ import { esc, int, popShort, compact } from "../format.js";
+ import { formatLensValue } from "./lenses.js";
+ import { glyph } from "./icon.js";
+ import { FOREIGN } from "../world.js";
++import { resourcePredicate } from "../render/map.js";
+ 
+ const el = () => document.getElementById("tooltip");
+ 
+ const nameOf = (table, id) => table.find((t) => t.id === id)?.name;
+ 
+-export function showCellTooltip(mx, my, w, i, lens, showResources = true) {
++export function showCellTooltip(mx, my, w, i, lens, showResources = true, resourceFilter = null) {
+   const raw = w.raw;
+   const lines = [];
+   const city = w.cityByCell.get(i);
+@@ -31,8 +32,9 @@ export function showCellTooltip(mx, my, w, i, lens, showResources = true) {
+   } else if (o === FOREIGN) {
+     lines.push(`<span class="muted">Beyond the borders (not mapped)</span>`);
+   }
+-  const res = showResources && w.resources?.byCell.get(i);
+-  if (res) {
++  const keep = resourcePredicate(resourceFilter);
++  const res = showResources && (keep ? w.resources?.byCell.get(i)?.filter(keep) : w.resources?.byCell.get(i));
++  if (res?.length) {
+     for (const it of res.slice(0, 4)) {
+       const t = w.resources.typeById.get(it.type);
+       const num = it.value == null ? "" : Math.abs(it.value) < 1e6 ? int(it.value) : compact(it.value);
+-- 
+2.43.0
+
