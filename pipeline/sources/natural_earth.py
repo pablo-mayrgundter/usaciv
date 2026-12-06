@@ -123,3 +123,54 @@ class NaturalEarthRoads(Source):
             "roads": roads,
             "rail": rail,
         }
+
+
+class NaturalEarthWorld(Source):
+    """Natural Earth 1:110m countries for the world map (roadmap geo-t100). A separate source from the 1:50m set so the
+    U.S. map, which the `world` builder makes from the 1:50m files, does not rebuild when this one changes."""
+
+    info = SourceInfo(
+        id="natural_earth_world",
+        title="Natural Earth 1:110m countries",
+        publisher="Natural Earth",
+        homepage="https://www.naturalearthdata.com/",
+        license="Public domain",
+        description="Every country's outline at small scale, for the world view. Antarctica is left out. The population "
+        "and GDP estimates that Natural Earth carries (from the CIA World Factbook and the World Bank, with the year of each) "
+        f"are kept as rough first numbers until the country data pipeline lands. Files are pinned to the natural-earth-vector release {TAG}.",
+        used_for=["Countries on the world map"],
+    )
+
+    FILE = "ne_110m_admin_0_countries"
+    SKIP = {"ATA"}  # Antarctica: no country data, and it would be a band across the bottom of the map
+
+    def _path(self):
+        return f"{TAG}/{self.FILE}.geojson"
+
+    def fetch(self, force=False):
+        self.download(f"{BASE}/{self.FILE}.geojson", self._path(), force=force)
+
+    def process(self):
+        countries = []
+        for f in load_geojson(self.raw_dir / self._path()):
+            p = f["properties"]
+            iso3 = p.get("ADM0_A3")
+            if iso3 in self.SKIP:
+                continue
+            num = lambda k: p.get(k) if isinstance(p.get(k), (int, float)) and p.get(k) > 0 else None
+            countries.append({
+                "iso3": iso3,
+                "name": p.get("NAME") or p.get("ADMIN"),
+                "long_name": p.get("NAME_LONG") or p.get("ADMIN"),
+                "continent": p.get("CONTINENT"),
+                "subregion": p.get("SUBREGION"),
+                "pop": num("POP_EST"),
+                "pop_year": num("POP_YEAR"),
+                "gdp_musd": num("GDP_MD"),
+                "gdp_year": num("GDP_YEAR"),
+                "mapcolor": num("MAPCOLOR7"),
+                "labelrank": num("LABELRANK"),
+                "label": [p.get("LABEL_X"), p.get("LABEL_Y")] if p.get("LABEL_X") is not None else None,
+                "rings": geojson_rings(f["geometry"]),
+            })
+        return {"vintage": f"Natural Earth {TAG} (1:110m)", "_files": [self._path()], "countries": countries}
