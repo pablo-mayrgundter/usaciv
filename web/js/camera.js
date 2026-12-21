@@ -21,6 +21,9 @@ export class Camera {
     this.zoomTarget = null; // {scale, sx, sy}: eased wheel/keyboard zoom around a screen anchor
     this.flight = null; // {path, x1, y1, s1, t, ms}
     this.pan = { x: 0, y: 0 }; // keyboard panning, screen px per second
+    // Optional (x, y, dxKm, dyKm) → [x, y]: how a pan moves the centre. Plain addition by default; the globe view
+    // sets it so drags and keys turn the globe relative to the view (render/worldLayer.js).
+    this.panMap = null;
     this.bounds = null; // where the centre may go (map km); null = the U.S. map. Set by the world view.
   }
 
@@ -75,8 +78,11 @@ export class Camera {
 
   panBy(dx, dy) {
     this.flight = null;
-    this.x -= dx / this.scale;
-    this.y -= dy / this.scale;
+    this.moveBy(-dx / this.scale, -dy / this.scale);
+  }
+  moveBy(dxKm, dyKm) {
+    if (this.panMap) [this.x, this.y] = this.panMap(this.x, this.y, dxKm, dyKm);
+    else { this.x += dxKm; this.y += dyKm; }
     this.clamp();
   }
 
@@ -111,9 +117,7 @@ export class Camera {
     dt = Math.min(1, Math.max(0, dt)); // animations keep wall-clock time even on slow frames
     if (this.pan.x || this.pan.y) {
       const pdt = Math.min(0.1, dt); // ...but a stalled frame must not fling the view
-      this.x += (this.pan.x * pdt) / this.scale;
-      this.y += (this.pan.y * pdt) / this.scale;
-      this.clamp();
+      this.moveBy((this.pan.x * pdt) / this.scale, (this.pan.y * pdt) / this.scale);
     }
     if (this.flight) {
       const f = this.flight;

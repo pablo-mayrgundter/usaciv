@@ -41,6 +41,9 @@ own river lines to about 0.1 km.
 
 ## Next
 
+- **Superseded by the globe** (`globe-t100`, `design/tracks/globe-t100.md`): the flat Equal Earth world view and its
+  hex grid became an orthographic globe with an icosahedral grid. The altitude levels carry over unchanged.
+
 - **3D:** the terraces as a stepped hex height mesh (`globe-t100`), so 3D terrain arrives in the 1xx tier.
 - **The U.S. grid's `elev`** binned into the same 8 levels, so the two grids read as one at the seam.
 - **Replays** (#102): the world hex grid as the unit of a "known world" that opens event by event (the Vikings
