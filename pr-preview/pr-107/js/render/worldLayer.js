@@ -20,6 +20,7 @@
 //   layer.select(iso3) / layer.selected        the selected country; its inset (if any) is the one zooming in reaches
 //   layer.focusOf(iso3) → [x, y] | null        a country's label point in map km
 //   layer.worldBox, layer.fitScale(w, h)       for the camera: the world in map km; the scale that fits the globe
+//   layer.panMap(x, y, dxKm, dyKm) → [x, y]    camera.panMap: on the globe, a pan turns it relative to the view
 import { esc } from "../format.js";
 import { makeGeodesic, toXYZ, toLonLat } from "../geo/geodesic.js";
 import { R_EARTH_KM } from "../geo/projection.js";
@@ -27,6 +28,7 @@ import { R_EARTH_KM } from "../geo/projection.js";
 // The blend, as multiples of the home view's scale: the inset below INSET_FROM, the globe past INSET_TO.
 const INSET_TO = 0.7, GLOBE_AT = 0.22;
 const HEX_FROM = 0.45, HEX_TO = 0.9; // the inset's hex map fades in over this part of t
+const COS_NEAR = Math.cos((35 * Math.PI) / 180), COS_FAR = Math.cos((65 * Math.PI) / 180); // the blend's reach
 
 const FILLS = ["#cdbd8f", "#b9c28f", "#d3b690", "#a8b98e", "#c6a98a", "#bfb486", "#d6c79c"]; // by MAPCOLOR7
 const BORDER = "rgba(70, 52, 30, 0.55)";
@@ -107,6 +109,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
     const rot = n * (glon - proj.params.lon0) * D * b.t;
     const cr = Math.cos(rot), sr = Math.sin(rot);
     const t = b.t, R = R_EARTH_KM;
+    // While blending, only land near the centre moves toward the inset's projection (full within BLEND_NEAR of g,
+    // none past BLEND_FAR), so far-off continents stay on the globe instead of drifting off its rim.
+    const full = t >= 1;
     // q: [x, y, z, ax, ay] at k → writes [px, py] to out at o; returns the depth (dot with the centre).
     return function project(q, k, out, o) {
       const x = q[k], y = q[k + 1], z = q[k + 2];
@@ -114,10 +119,30 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
       let u = R * (x * e[0] + y * e[1] + z * e[2]), v = R * (x * nn[0] + y * nn[1] + z * nn[2]);
       if (d < 0) { const s = R / (Math.hypot(u, v) || 1); u *= s; v *= s; } // behind: onto the horizon
       const ox = gx + u * cr - v * sr, oy = gy - u * sr - v * cr;
-      out[o] = ox + (q[k + 3] - ox) * t;
-      out[o + 1] = oy + (q[k + 4] - oy) * t;
+      const tv = full ? 1 : t * smooth(COS_FAR, COS_NEAR, d);
+      out[o] = ox + (q[k + 3] - ox) * tv;
+      out[o + 1] = oy + (q[k + 4] - oy) * tv;
       return d;
     };
+  }
+
+  let lastBlend = null;
+  // A pan on the globe turns it: the view's centre moves along the view's own east and north (screen right and up),
+  // then back into map km. Zoomed into the inset (t ≥ 0.5) a pan is a plain move in map km.
+  function panMap(x, y, dx, dy) {
+    if (!lastBlend || lastBlend.t >= 0.5) return [x + dx, y + dy];
+    const [glon, glat] = proj.albersInverse(x, y);
+    const cl = Math.cos(glat * D), sl = Math.sin(glat * D), co = Math.cos(glon * D), so = Math.sin(glon * D);
+    const n = (Math.sin(proj.params.lat1 * D) + Math.sin(proj.params.lat2 * D)) / 2;
+    const rot = n * (glon - proj.params.lon0) * D * lastBlend.t;
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    const u = (dx * cr - dy * sr) / R_EARTH_KM, v = (-dx * sr - dy * cr) / R_EARTH_KM; // east, north (radians)
+    let px = cl * co + u * -so + v * (-sl * co), py = cl * so + u * co + v * (-sl * so), pz = sl + v * cl;
+    const l = Math.hypot(px, py, pz); px /= l; py /= l; pz /= l;
+    let [lon, lat] = toLonLat(px, py, pz);
+    lat = Math.max(-80, Math.min(84, lat));
+    lon = ((lon - proj.lon0 + 180) % 360 + 360) % 360 - 180 + proj.lon0;
+    return proj.albers(lon, lat);
   }
 
   function blend(cam) {
@@ -126,7 +151,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
     const tz = smooth(Math.log(GLOBE_AT), Math.log(INSET_TO), Math.log(Math.max(1e-6, cam.scale / (cam.fitScale || 1))));
     const engage = inset ? 1 - smooth(inset.near, inset.far, angDeg(g, [inset.lon, inset.lat])) : 0;
     const t = tz * engage;
-    return { t, hex: smooth(HEX_FROM, HEX_TO, t), g };
+    return (lastBlend = { t, hex: smooth(HEX_FROM, HEX_TO, t), g });
   }
 
   function build(b, cam) {
@@ -402,7 +427,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
   }
 
   return {
-    blend, draw, hit, cellAt, setGrid, fitScale, focusOf, countries, insets,
+    blend, draw, hit, cellAt, setGrid, fitScale, focusOf, panMap, countries, insets,
     select(iso3) { if (byIso.has(iso3)) { selected = iso3; cache = null; } },
     get selected() { return selected; },
     hasInset: (iso3) => !!insets[iso3],
