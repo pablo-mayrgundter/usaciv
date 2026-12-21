@@ -6,7 +6,7 @@
 // lands on the same point. Zooming between them is a blend of the two: blend(t)(lon, lat) = lerp(EqualEarth,
 // Albers, t), so the world eases into the hex map with no seam (the 2D↔3D globe morph will work the same way).
 //
-//   createProjections(params) → {albers(lon, lat), equalEarth(lon, lat), at(t, lon, lat), eeKmToMap(X, Y),
+//   createProjections(params) → {albers(lon, lat), albersInverse(x, y), equalEarth(lon, lat), at(t, lon, lat), eeKmToMap(X, Y),
 //                                mapToEeKm(x, y), eeKmToLonLat(X, Y), lon0}
 //   params: world.json `projection` ({min_x, max_y, margin, lon0, lat0, lat1, lat2}), or MEASURED_PROJECTION.
 //   Longitudes are expected unwrapped around lon0 (countries.json does this); nothing here wraps.
@@ -66,6 +66,13 @@ export function createProjections(params = MEASURED_PROJECTION) {
     const [x, y] = equalEarthRaw(lon * RAD - lon0, lat * RAD);
     return [(x - ex0) * R_EARTH_KM + ax0, ay0 - (y - ey0) * R_EARTH_KM];
   }
+  // Map km → lon/lat (inverse Albers); lon comes out unwrapped around lon0.
+  function albersInverse(x, y) {
+    const X = x - ox, dy = rho0 - (oy - y);
+    const rho = Math.hypot(X, dy), th = Math.atan2(X, dy);
+    const sn = (c - ((rho * n) / R_EARTH_KM) ** 2) / (2 * n);
+    return [p.lon0 + th / n / RAD, Math.asin(Math.max(-1, Math.min(1, sn))) / RAD];
+  }
   function at(t, lon, lat) {
     if (t >= 1) return albers(lon, lat);
     const e = equalEarth(lon, lat);
@@ -81,5 +88,5 @@ export function createProjections(params = MEASURED_PROJECTION) {
     const [lam, phi] = equalEarthRawInverse(X / R_EARTH_KM, -Y / R_EARTH_KM);
     return [p.lon0 + lam / RAD, phi / RAD];
   }
-  return { albers, equalEarth, at, eeKmToMap, mapToEeKm, eeKmToLonLat, lon0: p.lon0, params: p };
+  return { albers, albersInverse, equalEarth, at, eeKmToMap, mapToEeKm, eeKmToLonLat, lon0: p.lon0, params: p };
 }

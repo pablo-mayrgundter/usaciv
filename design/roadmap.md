@@ -148,7 +148,7 @@ A row's ID shows its tier, so `see-110` is part of the Atlas bar.
 
 ## 6. Open questions
 
-1. A hex grid on a globe: an icosahedral grid (H3-like), or keep a projected grid per region?
+1. ~~A hex grid on a globe~~ **Decided (2026-12-21):** an icosahedral geodesic grid (`pipeline/core/geodesic.py`); the detailed U.S. hex map stays as the selected country's inset. See `design/tracks/globe-t100.md`.
 2. How deep to go historically: are decade snapshots enough, or do some decades need yearly data?
 3. Licensing: some trade data (UN Comtrade bulk) has terms that may not allow redistribution in the static `data/` files.
 4. ~~Model runtime and cost~~ **Provisional:** OpenRouter, mixing free and paid models from small to frontier, plus bring-your-own-key (`ai-t300`).
