@@ -1327,6 +1327,7 @@ async function main() {
     if (!d?.countries?.length) return;
     worldLayer = createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION));
     app.world = worldLayer;
+    cam.panMap = worldLayer.panMap;
     updateMinScale();
     requestDraw();
     // The coarse world hex grid with altitude terraces (optional too).
