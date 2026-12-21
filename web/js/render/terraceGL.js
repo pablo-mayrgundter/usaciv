@@ -14,6 +14,8 @@
 //
 //   createTerraceGL(cells, levelOf) → gl | null
 //     cells: [{p: [x,y,z,ax,ay], q: Float64Array(5·k) corners, k, edgeNb, level, fill}], levelOf(j) → neighbour level
+//     (edgeNb -1: an edge inside the cell, never a wall; levelOf should return a high level for it)
+//   gl.setMesh(cells, levelOf)                replace the mesh
 //   gl.render(view) → canvas | null          view: {c, e, n, cr, sr, t, full, x, y, scale, w, h, dpr, lift}
 //   gl.lost                                   true once the context is lost (the caller falls back to 2D)
 
@@ -145,17 +147,23 @@ export function createTerraceGL(cells, levelOf) {
     console.warn("world terraces: WebGL shaders failed, using Canvas 2D", err);
     return null;
   }
-  const data = terraceMesh(cells, levelOf);
-  const count = data.length / FLOATS;
   const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  let count = 0;
   const attrs = [["a_p", 3, 0], ["a_l", 1, 3], ["a_a", 2, 4], ["a_c", 3, 6], ["a_n", 3, 9]];
   const U = {};
   for (const name of ["u_c", "u_e", "u_n", "u_rot", "u_cam", "u_size", "u_scale", "u_t", "u_full", "u_R", "u_radial", "u_lift", "u_near"]) {
     U[name] = gl.getUniformLocation(prog, name);
   }
-  const api = { lost: false, canvas, vertices: count };
+  const api = { lost: false, canvas, vertices: 0 };
+  /** Replace the mesh (the fine level does, as faces come into view). */
+  api.setMesh = function setMesh(cells2, levelOf2) {
+    if (api.lost || gl.isContextLost()) return;
+    const data = terraceMesh(cells2, levelOf2);
+    count = api.vertices = data.length / FLOATS;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  };
+  api.setMesh(cells, levelOf);
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
     api.lost = true;

@@ -1370,6 +1370,12 @@ async function main() {
       worldLayer.setGrid(g);
       if (worldLayer.selected !== "USA") countryPanel?.show(worldLayer.selected); // now with its terrain
       requestDraw();
+      // the fine level (3× finer, for zooming in on any country): after the coarse one is up
+      loadData("worldgrid-180").then((f) => {
+        if (!f) return;
+        worldLayer.setFineGrid(f);
+        requestDraw();
+      }).catch((err) => console.warn("world view: worldgrid-180.json failed to load", err));
     }).catch((err) => console.warn("world view: worldgrid.json failed to load", err));
   }).catch((err) => console.warn("world view: countries.json failed to load", err));
 }

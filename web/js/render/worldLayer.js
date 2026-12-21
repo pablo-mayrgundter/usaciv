@@ -18,6 +18,7 @@
 //   layer.hit(mx, my, cam) → country | null    among the countries drawn in the last frame
 //   layer.cellAt(mx, my, cam) → {level, levelName, country} | null
 //   layer.setGrid(worldgrid.json)              the world hex grid (built here from its frequency, ~0.2 s)
+//   layer.setFineGrid(worldgrid-180.json)      the fine level: fades in as you zoom in, built per face in view
 //   layer.select(iso3) / layer.selected        the selected country (outline, panel, permalink)
 //   layer.maskInset(g, vp)                     keep the U.S. map's cache canvas to the U.S. and its coast
 //   layer.focusOf(iso3) → [x, y] | null        a country's label point in map km
@@ -29,6 +30,7 @@ import { esc } from "../format.js";
 import { makeGeodesic, toXYZ, toLonLat } from "../geo/geodesic.js";
 import { R_EARTH_KM } from "../geo/projection.js";
 import { createTerraceGL } from "./terraceGL.js";
+import { faceCells, faceCentre, latticeIndex } from "../geo/geodesicFace.js";
 
 // Zoom stages, as multiples of the home view's scale: the globe below GLOBE_AT; it bends into the inset's projection
 // up to INSET_TO; only then, with the two in the same projection, does the inset's detailed map fade in (by HEX_FULL).
@@ -51,6 +53,10 @@ const LEVEL_FILLS = [null, "#c9cf9a", "#a9bd7c", "#bdb87e", "#cbb07a", "#b38f66"
 const TINT = 0.4;
 const STEP_LIGHT = "rgba(255, 250, 230, 0.55)"; // terrace edges facing the north-west light
 const STEP_SHADE = "rgba(40, 28, 14, 0.5)"; // and away from it
+// Progressive detail: the fine world grid (worldgrid-180.json, 3× finer) fades in over the coarse one as the coarse
+// cells grow on screen (their radius in px), built only for the icosahedron faces in view.
+const FINE_FROM_PX = 9, FINE_TO_PX = 16;
+const FACE_RADIUS = 37.4 * (Math.PI / 180); // a face's angular circumradius
 const COAST_UP = 1.5; // levels the flat country fills and borders stand up with the 3D terraces
 
 const D = Math.PI / 180;
@@ -234,7 +240,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!glTried) {
       glTried = true;
       try {
-        gl = createTerraceGL(grid.cells, (j) => grid.level[j]);
+        gl = createTerraceGL(grid.cells, (j) => (j < 0 ? 99 : grid.level[j]));
       } catch (err) {
         console.warn("world terraces: WebGL unavailable, using Canvas 2D", err);
         gl = null;
@@ -425,17 +431,28 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     }
     if (tgl) {
       const f = viewFrameLonLat(b.g[0], b.g[1], b.t);
-      const img = tgl.render({
+      const view = {
         c: f.c, e: f.e, n: f.nn, cr: f.cr, sr: f.sr, t: b.t, full: b.t >= 1, x: cam.x, y: cam.y, scale: k,
         w: cam.w, h: cam.h, dpr, lift: liftPx(rpx), R: R_EARTH_KM,
         cosFar: COS_FAR, cosNear: COS_NEAR,
-      });
-      if (img) {
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      };
+      // progressive detail: the coarse terraces, then the fine ones fading in over them (the coarse fade out only
+      // once the fine cover the land, so the land never thins out mid-fade)
+      const fa = fineAlpha(cam);
+      const fgl = fa > 0 ? fineGL(fineInView(b, cam)) : null;
+      const layers = [];
+      if (!fgl || fa < 1) layers.push([tgl, fgl ? 1 - smooth(0.6, 1, fa) : 1]);
+      if (fgl) layers.push([fgl, fa]);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (const [r, a] of layers) {
+        if (a <= 0.003) continue;
+        const img = r.render(view);
+        if (!img) continue;
+        ctx.globalAlpha = a;
         ctx.drawImage(img, 0, 0);
-        ctx.restore();
       }
+      ctx.restore();
     } else if (cache.terr && rpx >= 0.6) {
       for (const [fill, path] of cache.terr.fills) {
         ctx.fillStyle = fill;
@@ -465,40 +482,57 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     ctx.restore();
   }
 
-  function setGrid(gdata) {
-    if (!gdata?.grid?.frequency || !gdata.level) return;
-    const geo = makeGeodesic(gdata.grid.frequency);
-    if (geo.size !== gdata.level.length) return;
+  // A world grid's levels and owners from its worldgrid json (null if it doesn't match a grid of that frequency).
+  function gridData(gdata) {
+    const n = gdata?.grid?.frequency;
+    if (!n || !gdata.level || gdata.level.length !== 10 * n * n + 2) return null;
     const level = Uint8Array.from(gdata.level, (ch) => ch.charCodeAt(0) - 48);
-    const owner = new Array(geo.size).fill(null);
+    const owner = new Array(level.length).fill(null);
     let i = 0;
     for (const [run, k] of gdata.country_runs) {
       const c = k >= 0 ? byIso.get(gdata.countries[k]) || null : null;
-      for (let n = 0; n < run; n++) owner[i++] = c;
+      for (let m = 0; m < run; m++) owner[i++] = c;
     }
-    const lonAround = (lon, ref) => lon + 360 * Math.round((ref - lon) / 360);
-    const unwrap = (lon) => ((lon - proj.lon0 + 180) % 360 + 360) % 360 - 180 + proj.lon0;
+    return { n, level, owner, R: R_EARTH_KM * Math.sqrt((4 * Math.PI) / level.length / 2.6), levels: gdata.levels || [] };
+  }
+
+  // A cell (or a face's piece of one) for drawing: centre and corners on the sphere and in Albers, its neighbour
+  // across each edge (-1: an edge inside the cell), level, country and fill.
+  const lonAround = (lon, ref) => lon + 360 * Math.round((ref - lon) / 360);
+  const unwrap = (lon) => ((lon - proj.lon0 + 180) % 360 + 360) % 360 - 180 + proj.lon0;
+  function makeCell(i, px, py, pz, ring, edgeNb, level, c, fills) {
+    const [lon, lat] = toLonLat(px, py, pz);
+    const ulon = unwrap(lon);
+    const [ax, ay] = proj.albers(ulon, lat);
+    const m = ring.length / 3;
+    const q = new Float64Array(5 * m);
+    for (let d = 0; d < m; d++) {
+      // a hair outside the cell, so neighbours overlap and no seams show
+      let x = px + (ring[3 * d] - px) * 1.03, y = py + (ring[3 * d + 1] - py) * 1.03, z = pz + (ring[3 * d + 2] - pz) * 1.03;
+      const l = Math.hypot(x, y, z); x /= l; y /= l; z /= l;
+      const [clon, clat] = toLonLat(x, y, z);
+      const [cax, cay] = proj.albers(lonAround(clon, ulon), clat);
+      q.set([x, y, z, cax, cay], 5 * d);
+    }
+    const key = `${level}|${c?.fill || ""}`;
+    if (!fills.has(key)) fills.set(key, c ? mix(LEVEL_FILLS[level], c.fill, TINT) : LEVEL_FILLS[level]);
+    return { i, p: Float64Array.of(px, py, pz, ax, ay), q, k: m, edgeNb, level, c, fill: fills.get(key) };
+  }
+
+  function setGrid(gdata) {
+    const gd = gridData(gdata);
+    if (!gd) return;
+    const geo = makeGeodesic(gd.n);
+    const { level, owner } = gd;
     const fills = new Map();
     const cells = [];
     const P = geo.points;
     for (let j = 0; j < geo.size; j++) {
       if (!level[j]) continue;
-      const px = P[3 * j], py = P[3 * j + 1], pz = P[3 * j + 2];
-      const [lon, lat] = toLonLat(px, py, pz);
-      const ulon = unwrap(lon);
-      const [ax, ay] = proj.albers(ulon, lat);
-      const p = Float64Array.of(px, py, pz, ax, ay);
       const cr = geo.corners[j];
       const m = cr.length / 3;
-      const q = new Float64Array(5 * m);
       const edgeNb = new Int32Array(m);
       for (let d = 0; d < m; d++) {
-        // a hair outside the cell, so neighbours overlap and no seams show
-        let x = px + (cr[3 * d] - px) * 1.03, y = py + (cr[3 * d + 1] - py) * 1.03, z = pz + (cr[3 * d + 2] - pz) * 1.03;
-        const l = Math.hypot(x, y, z); x /= l; y /= l; z /= l;
-        const [clon, clat] = toLonLat(x, y, z);
-        const [cax, cay] = proj.albers(lonAround(clon, ulon), clat);
-        q.set([x, y, z, cax, cay], 5 * d);
         // the neighbour across edge d → d+1: the one nearest the edge's midpoint
         const d2 = (d + 1) % m;
         const mx = cr[3 * d] + cr[3 * d2], my = cr[3 * d + 1] + cr[3 * d2 + 1], mz = cr[3 * d + 2] + cr[3 * d2 + 2];
@@ -509,18 +543,79 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
         }
         edgeNb[d] = best;
       }
-      const c = owner[j];
-      const key = `${level[j]}|${c?.fill || ""}`;
-      if (!fills.has(key)) fills.set(key, c ? mix(LEVEL_FILLS[level[j]], c.fill, TINT) : LEVEL_FILLS[level[j]]);
-      cells.push({ i: j, p, q, k: m, edgeNb, level: level[j], c, fill: fills.get(key) });
+      cells.push(makeCell(j, P[3 * j], P[3 * j + 1], P[3 * j + 2], cr, edgeNb, level[j], owner[j], fills));
     }
-    // cell "radius" in km, for when to draw the terrace steps
-    const R = R_EARTH_KM * Math.sqrt((4 * Math.PI) / geo.size / 2.6);
     if (gl) gl.lost = true; // the old mesh's context is dropped with it
     gl = null;
     glTried = false;
-    grid = { cells, level, owner, R, levels: gdata.levels || [] };
+    grid = { ...gd, cells }; // R: cell "radius" in km, for when to draw the terrace steps
     cache = null;
+  }
+
+  // The fine level: its data now, its cells per icosahedron face as they come into view.
+  let fine = null; // {n, level, owner, R, levels, index, faces: Map(face → cells), fills, key, cells}
+  function setFineGrid(gdata) {
+    const gd = gridData(gdata);
+    if (!gd) return;
+    fine = { ...gd, index: latticeIndex(gd.n), faces: new Map(), fills: new Map(), key: "", cells: [] };
+    // build the faces in idle time (~40 ms each), so zooming in later doesn't stall on them
+    const idle = typeof requestIdleCallback === "function" ? requestIdleCallback : (fn) => setTimeout(fn, 200);
+    const mine = fine;
+    let f = 0;
+    const next = () => {
+      if (fine !== mine) return;
+      while (f < 20 && fine.faces.has(f)) f++;
+      if (f >= 20) return;
+      buildFace(f);
+      idle(next);
+    };
+    idle(next);
+  }
+  function buildFace(f) {
+    const pieces = faceCells(fine.n, f, (i) => fine.level[i] > 0, fine.index);
+    fine.faces.set(f, pieces.map((pc) => makeCell(pc.i, pc.p[0], pc.p[1], pc.p[2], pc.ring, pc.nb, fine.level[pc.i], fine.owner[pc.i], fine.fills)));
+  }
+  const fineLevelOf = (j) => (j < 0 ? 99 : fine.level[j]);
+  // The fine cells on the faces in view (cached per face; the list is rebuilt when the set of faces changes).
+  function fineInView(b, cam) {
+    const [glon, glat] = b.g;
+    const c = toXYZ(glon, glat);
+    const halfDiag = Math.hypot(cam.w, cam.h) / 2 / cam.scale / R_EARTH_KM; // radians of arc, roughly
+    const reach = Math.min(Math.PI, Math.asin(Math.min(1, halfDiag)) + FACE_RADIUS + 0.05);
+    const faces = [];
+    for (let f = 0; f < 20; f++) {
+      const fc = faceCentre(f);
+      if (fc[0] * c[0] + fc[1] * c[1] + fc[2] * c[2] > Math.cos(reach)) faces.push(f);
+    }
+    const key = faces.join(",");
+    if (key !== fine.key) {
+      for (const f of faces) if (!fine.faces.has(f)) buildFace(f);
+      fine.key = key;
+      fine.cells = faces.flatMap((f) => fine.faces.get(f));
+      fine.dirty = true;
+    }
+    return fine.cells;
+  }
+  // How far the fine level has faded in (0 … 1), from the coarse cells' size on screen.
+  const fineAlpha = (cam) => (fine && grid ? smooth(FINE_FROM_PX, FINE_TO_PX, grid.R * cam.scale) : 0);
+  let glFine = null, glFineTried = false;
+  function fineGL(cells) {
+    if (!webgl) return null;
+    if (!glFineTried) {
+      glFineTried = true;
+      try {
+        glFine = createTerraceGL(cells, fineLevelOf);
+        fine.dirty = false;
+      } catch (err) {
+        glFine = null;
+      }
+    }
+    if (glFine?.lost) glFine = null;
+    if (glFine && fine.dirty) {
+      glFine.setMesh(cells, fineLevelOf);
+      fine.dirty = false;
+    }
+    return glFine;
   }
 
   // Country names, the most prominent first (Natural Earth LABELRANK), more as you zoom in; no two overlap.
@@ -584,6 +679,20 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       if (d < bd) { bd = d; best = cs[i]; }
     }
     if (!best || bd > (grid.R * 1.5) ** 2) return null;
+    // zoomed in far enough for the fine level: the fine cell under the cursor, near the coarse one
+    if (fine && fineAlpha(cam) >= 0.5 && lastBlend && fine.cells.length) {
+      const project = frameProjection(lastBlend, cam);
+      const out = new Float64Array(2);
+      let fb = null, fd = Infinity;
+      for (const cell of fine.cells) {
+        if (Math.abs(cell.p[0] - best.p[0]) + Math.abs(cell.p[1] - best.p[1]) + Math.abs(cell.p[2] - best.p[2]) > 0.06) continue;
+        if (project(cell.p, 0, out, 0) < 0) continue;
+        const d = (out[0] - x) ** 2 + (out[1] - lift * cell.level - y) ** 2;
+        if (d < fd) { fd = d; fb = cell; }
+      }
+      if (!fb || fd > (fine.R * 1.6) ** 2) return null;
+      return { level: fb.level, levelName: fine.levels[fb.level]?.name, country: fb.c };
+    }
     return { level: best.level, levelName: grid.levels[best.level]?.name, country: best.c };
   }
 
@@ -613,6 +722,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     get selected() { return selected; },
     hasInset: (iso3) => !!insets[iso3],
     maskInset,
+    setFineGrid,
     worldBox: { x0: worldA[0], y0: worldA[1], x1: worldA[2], y1: worldA[3] },
   };
 }
