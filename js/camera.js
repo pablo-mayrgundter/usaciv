@@ -24,6 +24,9 @@ export class Camera {
     // Optional (x, y, dxKm, dyKm) → [x, y]: how a pan moves the centre. Plain addition by default; the globe view
     // sets it so drags and keys turn the globe relative to the view (render/worldLayer.js).
     this.panMap = null;
+    // Optional (x, y, ox, oy, ox2, oy2) → [x, y]: the new centre after a zoom, so that the point at offset (ox, oy) km
+    // from the centre lands at (ox2, oy2). Plain shift by default.
+    this.zoomMap = null;
     this.bounds = null; // where the centre may go (map km); null = the U.S. map. Set by the world view.
   }
 
@@ -62,7 +65,15 @@ export class Camera {
   // Immediate zoom keeping the world point under (sx, sy) fixed.
   zoomAt(sx, sy, factor) {
     const [wx, wy] = this.toWorld(sx, sy);
+    const s0 = this.scale;
     this.scale = this.clampScale(this.scale * factor);
+    if (this.zoomMap) { // keep the point under the cursor fixed by the view's own rules (the globe turns)
+      const ox = (sx - this.w / 2) / s0, oy = (sy - this.h / 2) / s0;
+      const ox2 = (sx - this.w / 2) / this.scale, oy2 = (sy - this.h / 2) / this.scale;
+      [this.x, this.y] = this.zoomMap(this.x, this.y, ox, oy, ox2, oy2);
+      this.clamp();
+      return;
+    }
     const [nx, ny] = this.toWorld(sx, sy);
     this.x += wx - nx;
     this.y += wy - ny;
@@ -133,7 +144,8 @@ export class Camera {
         this.y = py;
         this.scale = Math.max(this.minScale * 0.85, this.w / pw);
       }
-      this.clamp();
+      // no clamp: a flight's target is chosen by the app or a link, and the bounds of the view it leaves (the U.S.
+      // map, say) need not hold where it lands (anywhere on the globe)
     }
     if (this.zoomTarget) {
       const z = this.zoomTarget;
