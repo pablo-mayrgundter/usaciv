@@ -1,12 +1,13 @@
 // The world beyond the U.S. map (roadmap geo-t100, globe-t100): a globe of every country (countries.json) and the
 // icosahedral world hex grid with its altitude terraces (worldgrid.json), drawn under the detailed hex map.
 //
-// Zoomed out you see an orthographic globe centred wherever the camera is: panning spins it. Zooming in on the
-// selected country, if it has a detailed map (an "inset"; today only the U.S. hex map), the globe blends into that
-// map's own projection (Albers), so the two meet with no seam:
+// Zoomed out you see an orthographic globe centred wherever the camera is: panning spins it. Zooming in near a
+// country with a detailed map (an "inset"; today only the U.S. hex map), whatever is selected, the globe first bends
+// into that map's own projection (Albers), and only then does the detailed map fade in, masked to its country, so
+// the stages never draw mismatched geometry over each other:
 //   P(lon, lat) = lerp(Globe_g(lon, lat), Albers(lon, lat), t)
 // where Globe_g is the globe centred on g, the camera's centre, and placed so g lands where Albers puts it. Away from
-// the selected country's inset, t stays 0 and zooming in just zooms the globe.
+// any inset, t stays 0 and zooming in just zooms the globe.
 //
 // The camera keeps living in the inset's map km (so permalinks, the minimap and flights work as before): g is the
 // inverse Albers of the camera centre.
@@ -17,17 +18,24 @@
 //   layer.hit(mx, my, cam) → country | null    among the countries drawn in the last frame
 //   layer.cellAt(mx, my, cam) → {level, levelName, country} | null
 //   layer.setGrid(worldgrid.json)              the world hex grid (built here from its frequency, ~0.2 s)
-//   layer.select(iso3) / layer.selected        the selected country; its inset (if any) is the one zooming in reaches
+//   layer.select(iso3) / layer.selected        the selected country (outline, panel, permalink)
+//   layer.maskInset(g, vp)                     keep the U.S. map's cache canvas to the U.S. and its coast
 //   layer.focusOf(iso3) → [x, y] | null        a country's label point in map km
 //   layer.worldBox, layer.fitScale(w, h)       for the camera: the world in map km; the scale that fits the globe
 //   layer.panMap(x, y, dxKm, dyKm) → [x, y]    camera.panMap: on the globe, a pan turns it relative to the view
+//   layer.zoomMap(…) → [x, y]                  camera.zoomMap: on the globe, the point under the cursor stays put
+//   layer.terrainOf(iso3) → [{level, name, color, cells}]   a country's hexes by altitude level
 import { esc } from "../format.js";
 import { makeGeodesic, toXYZ, toLonLat } from "../geo/geodesic.js";
 import { R_EARTH_KM } from "../geo/projection.js";
+import { createTerraceGL } from "./terraceGL.js";
 
-// The blend, as multiples of the home view's scale: the inset below INSET_FROM, the globe past INSET_TO.
-const INSET_TO = 0.7, GLOBE_AT = 0.22;
-const HEX_FROM = 0.45, HEX_TO = 0.9; // the inset's hex map fades in over this part of t
+// Zoom stages, as multiples of the home view's scale: the globe below GLOBE_AT; it bends into the inset's projection
+// up to INSET_TO; only then, with the two in the same projection, does the inset's detailed map fade in (by HEX_FULL).
+// So there is never a detailed map drawn over geometry that doesn't match it.
+const GLOBE_AT = 0.2, INSET_TO = 0.5, HEX_FULL = 0.8;
+const HEX_T = 0.96; // ...and only where the blend is (all but) complete: near the inset, not 30°+ away from it
+const MASK_KM = 28, MASK_BLUR_KM = 12; // the detailed map shows within this of its country's outline, edge softened
 const COS_NEAR = Math.cos((35 * Math.PI) / 180), COS_FAR = Math.cos((65 * Math.PI) / 180); // the blend's reach
 
 const FILLS = ["#cdbd8f", "#b9c28f", "#d3b690", "#a8b98e", "#c6a98a", "#bfb486", "#d6c79c"]; // by MAPCOLOR7
@@ -43,6 +51,7 @@ const LEVEL_FILLS = [null, "#c9cf9a", "#a9bd7c", "#bdb87e", "#cbb07a", "#b38f66"
 const TINT = 0.4;
 const STEP_LIGHT = "rgba(255, 250, 230, 0.55)"; // terrace edges facing the north-west light
 const STEP_SHADE = "rgba(40, 28, 14, 0.5)"; // and away from it
+const COAST_UP = 1.5; // levels the flat country fills and borders stand up with the 3D terraces
 
 const D = Math.PI / 180;
 const hexRgb = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
@@ -63,9 +72,35 @@ const angDeg = (a, b) => {
 const SEAMS = [84, -276, -180, 180];
 const onSeam = (lon) => SEAMS.some((s) => Math.abs(lon - s) < 1e-6);
 
+// Long edges (the 84°E cut through Russia, China and India is a single edge up to 23° long) are split into steps
+// of at most MAX_EDGE_DEG along the great circle, so a projected edge follows the globe instead of cutting a chord
+// (which, with one end clamped to the horizon, sliced a wedge out of the Arctic).
+const MAX_EDGE_DEG = 1;
+function densify(r) {
+  const n = r.length / 2;
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const lon = r[2 * k], lat = r[2 * k + 1];
+    const k2 = (k + 1) % n;
+    const lon2 = r[2 * k2], lat2 = r[2 * k2 + 1];
+    out.push(lon, lat);
+    const steps = Math.ceil(Math.max(Math.abs(lon2 - lon) * Math.cos(((lat + lat2) / 2) * D), Math.abs(lat2 - lat)) / MAX_EDGE_DEG);
+    if (steps < 2) continue;
+    const a = toXYZ(lon, lat), b = toXYZ(lon2, lat2);
+    const om = Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
+    if (om < 1e-9) continue;
+    for (let i = 1; i < steps; i++) {
+      const f = i / steps, sa = Math.sin((1 - f) * om) / Math.sin(om), sb = Math.sin(f * om) / Math.sin(om);
+      const [plon, plat] = toLonLat(a[0] * sa + b[0] * sb, a[1] * sa + b[1] * sb, a[2] * sa + b[2] * sb);
+      out.push(lon + ((plon - lon + 540) % 360) - 180, plat); // keep the ring's own lon (e.g. -276 on the cut)
+    }
+  }
+  return out;
+}
+
 export const DEFAULT_INSETS = { USA: { lon: -96, lat: 37.5, near: 28, far: 50 } };
 
-export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
+export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = true } = {}) {
   const countries = (data?.countries || []).map((c) => ({
     ...c,
     fill: FILLS[((c.mapcolor || 1) - 1) % FILLS.length],
@@ -73,7 +108,8 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
   // Each vertex once on the sphere (xyz) and once in Albers (map km); a frame is then a rotation and a lerp.
   let worldA = [Infinity, Infinity, -Infinity, -Infinity];
   for (const c of countries) {
-    c.v = c.rings.map((r) => {
+    c.v = c.rings.map((r0) => {
+      const r = densify(r0);
       const n = r.length / 2;
       const q = new Float64Array(n * 5); // x, y, z, albers x, albers y
       const seam = new Uint8Array(n); // edge k (k → k+1) lies on a cut line
@@ -127,31 +163,144 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
   }
 
   let lastBlend = null;
-  // A pan on the globe turns it: the view's centre moves along the view's own east and north (screen right and up),
-  // then back into map km. Zoomed into the inset (t ≥ 0.5) a pan is a plain move in map km.
+  // A pan on the globe turns it, relative to the view: screen right and up are the view's east and north (the
+  // globe stays north-up), then back into map km. Zoomed into the inset (t ≥ 0.5) a pan is a plain move in map km.
   function panMap(x, y, dx, dy) {
     if (!lastBlend || lastBlend.t >= 0.5) return [x + dx, y + dy];
     const [glon, glat] = proj.albersInverse(x, y);
-    const cl = Math.cos(glat * D), sl = Math.sin(glat * D), co = Math.cos(glon * D), so = Math.sin(glon * D);
     const n = (Math.sin(proj.params.lat1 * D) + Math.sin(proj.params.lat2 * D)) / 2;
     const rot = n * (glon - proj.params.lon0) * D * lastBlend.t;
     const cr = Math.cos(rot), sr = Math.sin(rot);
     const u = (dx * cr - dy * sr) / R_EARTH_KM, v = (-dx * sr - dy * cr) / R_EARTH_KM; // east, north (radians)
-    let px = cl * co + u * -so + v * (-sl * co), py = cl * so + u * co + v * (-sl * so), pz = sl + v * cl;
-    const l = Math.hypot(px, py, pz); px /= l; py /= l; pz /= l;
-    let [lon, lat] = toLonLat(px, py, pz);
-    lat = Math.max(-80, Math.min(84, lat));
+    // a turntable: east-west spins the globe about its axis (the centre keeps its latitude, so a pan near a pole
+    // circles it instead of sliding off toward the equator), north-south tilts it
+    if (Math.abs(u) < 1e-15 && Math.abs(v) < 1e-15) return [x, y];
+    let lat = Math.max(-85, Math.min(85, glat + v / D));
+    let lon = glon + u / D / Math.max(0.12, Math.cos(glat * D));
     lon = ((lon - proj.lon0 + 180) % 360 + 360) % 360 - 180 + proj.lon0;
     return proj.albers(lon, lat);
   }
 
+  // The view's frame at map-km centre (x, y): its unit vectors and the screen rotation (as in frameProjection).
+  function viewFrame(x, y) {
+    const [glon, glat] = proj.albersInverse(x, y);
+    return viewFrameLonLat(glon, glat, lastBlend?.t || 0);
+  }
+  function viewFrameLonLat(glon, glat, t) {
+    const cl = Math.cos(glat * D), sl = Math.sin(glat * D), co = Math.cos(glon * D), so = Math.sin(glon * D);
+    const n = (Math.sin(proj.params.lat1 * D) + Math.sin(proj.params.lat2 * D)) / 2;
+    const rot = n * (glon - proj.params.lon0) * D * t;
+    return { c: [cl * co, cl * so, sl], e: [-so, co, 0], nn: [-sl * co, -sl * so, cl], cr: Math.cos(rot), sr: Math.sin(rot) };
+  }
+  // screen-km offset (y down) of unit vector P from the view centre, and back (points past the rim go onto it)
+  function offsetOf(f, P) {
+    const u = R_EARTH_KM * (P[0] * f.e[0] + P[1] * f.e[1] + P[2] * f.e[2]), v = R_EARTH_KM * (P[0] * f.nn[0] + P[1] * f.nn[1] + P[2] * f.nn[2]);
+    return [u * f.cr - v * f.sr, -u * f.sr - v * f.cr];
+  }
+  function pointAt(f, ox, oy) {
+    let u = (ox * f.cr - oy * f.sr) / R_EARTH_KM, v = (-ox * f.sr - oy * f.cr) / R_EARTH_KM;
+    const r = Math.hypot(u, v);
+    if (r > 1) { u /= r; v /= r; }
+    const z = Math.sqrt(Math.max(0, 1 - u * u - v * v));
+    return [0, 1, 2].map((i) => z * f.c[i] + u * f.e[i] + v * f.nn[i]);
+  }
+  // A zoom on the globe keeps the globe point under the cursor fixed: find the centre that puts that point at its new
+  // screen offset. A first guess turns along the cursor's direction by the difference of the two arcs (orthographic:
+  // offset r ↔ arc asin(r / R)); a few corrections then absorb the globe staying north-up as it turns.
+  function zoomMap(x, y, ox, oy, ox2, oy2) {
+    if (!lastBlend || lastBlend.t >= 0.5) return [x + ox - ox2, y + oy - oy2];
+    const R = R_EARTH_KM;
+    const r = Math.hypot(ox, oy), r2 = Math.hypot(ox2, oy2);
+    if (r < 1e-9) return [x, y];
+    const P = pointAt(viewFrame(x, y), ox, oy);
+    const arc = (q) => R * Math.asin(Math.min(1, q / R));
+    const k = (arc(r) - arc(r2)) / r;
+    let [nx, ny] = panMap(x, y, ox * k, oy * k);
+    for (let i = 0; i < 4; i++) {
+      const f = viewFrame(nx, ny);
+      const [gx, gy] = offsetOf(f, P);
+      const ex = gx - ox2, ey = gy - oy2;
+      if (Math.hypot(ex, ey) < 0.5) break;
+      const depth = Math.max(0.3, P[0] * f.c[0] + P[1] * f.c[1] + P[2] * f.c[2]); // how much a turn moves the point
+      [nx, ny] = panMap(nx, ny, ex / depth, ey / depth);
+    }
+    return [nx, ny];
+  }
+
+  // The terraces' WebGL renderer, made on first use; null where WebGL is unavailable (or was lost): Canvas 2D then.
+  let gl = null, glTried = false;
+  function terraceGL() {
+    if (!webgl || !grid) return null;
+    if (!glTried) {
+      glTried = true;
+      try {
+        gl = createTerraceGL(grid.cells, (j) => grid.level[j]);
+      } catch (err) {
+        console.warn("world terraces: WebGL unavailable, using Canvas 2D", err);
+        gl = null;
+      }
+    }
+    if (gl?.lost) {
+      gl = null;
+      cache = null; // rebuild with the 2D terrace paths
+    }
+    return gl;
+  }
+  // The oblique lift of the 3D terraces, px per level: grows with the cells on screen, up to a few px.
+  const liftPx = (rpx) => Math.min(2.4, 0.1 * rpx);
+
+  // Keep an inset's detailed map (drawn into g, a canvas covering map-km box vp at vp.s px/km × vp.dpr) to its own
+  // country and a little coast around it; the edge is soft, and beyond it the world layer shows. The map's own
+  // drawing of the neighbours (in the U.S. map, Canada and Mexico greyed out) is never seen.
+  let maskCv = null, maskPaths = new Map();
+  function maskInset(g, vp, iso3 = "USA") {
+    const c = byIso.get(iso3);
+    if (!c || typeof document === "undefined") return;
+    let path = maskPaths.get(iso3);
+    if (!path) {
+      path = new Path2D();
+      for (const { q } of c.v) {
+        for (let k = 0; k < q.length; k += 5) (k ? path.lineTo : path.moveTo).call(path, q[k + 3], q[k + 4]);
+        path.closePath();
+      }
+      maskPaths.set(iso3, path);
+    }
+    const W = g.canvas.width, H = g.canvas.height;
+    maskCv ||= document.createElement("canvas");
+    if (maskCv.width !== W || maskCv.height !== H) { maskCv.width = W; maskCv.height = H; }
+    const m = maskCv.getContext("2d");
+    const sc = vp.s * vp.dpr;
+    m.setTransform(1, 0, 0, 1, 0, 0);
+    m.clearRect(0, 0, W, H);
+    m.filter = `blur(${Math.min(24, Math.max(0.5, MASK_BLUR_KM * sc)).toFixed(1)}px)`;
+    m.setTransform(sc, 0, 0, sc, -vp.x0 * sc, -vp.y0 * sc);
+    m.fillStyle = m.strokeStyle = "#000";
+    m.lineJoin = "round";
+    m.lineWidth = 2 * MASK_KM;
+    m.fill(path, "evenodd");
+    m.stroke(path);
+    m.filter = "none";
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = "destination-in";
+    g.drawImage(maskCv, 0, 0);
+    g.restore();
+  }
+
   function blend(cam) {
     const g = proj.albersInverse(cam.x, cam.y);
-    const inset = insets[selected];
-    const tz = smooth(Math.log(GLOBE_AT), Math.log(INSET_TO), Math.log(Math.max(1e-6, cam.scale / (cam.fitScale || 1))));
+    const lz = Math.log(Math.max(1e-6, cam.scale / (cam.fitScale || 1)));
+    // The inset is wherever you look, whatever country is selected: the nearest one in the registry.
+    let inset = null, best = -1;
+    for (const [iso3, ins] of Object.entries(insets)) {
+      const a = angDeg(g, [ins.lon, ins.lat]);
+      if (best < 0 || a < best) { best = a; inset = ins; }
+    }
+    const tz = smooth(Math.log(GLOBE_AT), Math.log(INSET_TO), lz);
     const engage = inset ? 1 - smooth(inset.near, inset.far, angDeg(g, [inset.lon, inset.lat])) : 0;
     const t = tz * engage;
-    return (lastBlend = { t, hex: smooth(HEX_FROM, HEX_TO, t), g });
+    const hex = smooth(Math.log(INSET_TO), Math.log(HEX_FULL), lz) * smooth(HEX_T, 1, t);
+    return (lastBlend = { t, hex, g });
   }
 
   function build(b, cam) {
@@ -188,9 +337,12 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
       const centres = [];
       const pts = new Float64Array(14);
       const ctr = new Float64Array(2);
+      const paths = !terraceGL();
       for (const cell of grid.cells) {
         if (dot(cell.p, 0, b) < 0.02) continue; // the far side (and, zoomed in, it is off screen anyway)
         project(cell.p, 0, ctr, 0);
+        centres.push(cell, ctr[0], ctr[1]);
+        if (!paths) continue;
         const m = cell.k;
         for (let d = 0; d < m; d++) project(cell.q, 5 * d, pts, 2 * d);
         let path = fills.get(cell.fill);
@@ -198,7 +350,6 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
         path.moveTo(pts[0], pts[1]);
         for (let d = 1; d < m; d++) path.lineTo(pts[2 * d], pts[2 * d + 1]);
         path.closePath();
-        centres.push(cell, ctr[0], ctr[1]);
         for (let d = 0; d < m; d++) {
           const j = cell.edgeNb[d];
           if (grid.level[j] >= cell.level) continue;
@@ -239,6 +390,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
       }
       return false;
     }));
+    const dpr = ctx.getTransform().a || 1; // the caller's css px → device px
     const globeA = 1 - b.t;
     // Space around the globe, and the globe's sea, fading as the inset takes over.
     if (globeA > 0.01) {
@@ -260,15 +412,31 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
       ctx.stroke();
       ctx.restore();
     }
+    const rpx = grid ? grid.R * k : 0;
+    const tgl = rpx >= 0.6 ? terraceGL() : null;
+    // With the 3D terraces standing up the screen, the flat fills and borders sit about a coast level up with them.
+    const up = tgl ? COAST_UP * liftPx(rpx) * (1 - b.t) : 0;
     ctx.save();
-    ctx.transform(k, 0, 0, k, cam.w / 2 - cam.x * k, cam.h / 2 - cam.y * k); // map km → css px
+    ctx.transform(k, 0, 0, k, cam.w / 2 - cam.x * k, cam.h / 2 - cam.y * k - up); // map km → css px
     ctx.lineJoin = "round";
     for (const s of shown) {
       ctx.fillStyle = s.c.fill;
       ctx.fill(s.fill, "evenodd");
     }
-    const rpx = grid ? grid.R * k : 0;
-    if (cache.terr && rpx >= 0.6) {
+    if (tgl) {
+      const f = viewFrameLonLat(b.g[0], b.g[1], b.t);
+      const img = tgl.render({
+        c: f.c, e: f.e, n: f.nn, cr: f.cr, sr: f.sr, t: b.t, full: b.t >= 1, x: cam.x, y: cam.y, scale: k,
+        w: cam.w, h: cam.h, dpr, lift: liftPx(rpx), R: R_EARTH_KM,
+        cosFar: COS_FAR, cosNear: COS_NEAR,
+      });
+      if (img) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(img, 0, 0);
+        ctx.restore();
+      }
+    } else if (cache.terr && rpx >= 0.6) {
       for (const [fill, path] of cache.terr.fills) {
         ctx.fillStyle = fill;
         ctx.fill(path);
@@ -348,6 +516,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
     }
     // cell "radius" in km, for when to draw the terrace steps
     const R = R_EARTH_KM * Math.sqrt((4 * Math.PI) / geo.size / 2.6);
+    if (gl) gl.lost = true; // the old mesh's context is dropped with it
+    gl = null;
+    glTried = false;
     grid = { cells, level, owner, R, levels: gdata.levels || [] };
     cache = null;
   }
@@ -405,13 +576,23 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
     if (!cache?.terr) return null;
     const [x, y] = cam.toWorld(mx, my);
     const cs = cache.terr.centres;
+    // the 3D terraces stand up the screen by their level
+    const lift = terraceGL() && lastBlend ? (liftPx(grid.R * cam.scale) * (1 - lastBlend.t)) / cam.scale : 0;
     let best = null, bd = Infinity;
     for (let i = 0; i < cs.length; i += 3) {
-      const d = (cs[i + 1] - x) ** 2 + (cs[i + 2] - y) ** 2;
+      const d = (cs[i + 1] - x) ** 2 + (cs[i + 2] - lift * cs[i].level - y) ** 2;
       if (d < bd) { bd = d; best = cs[i]; }
     }
     if (!best || bd > (grid.R * 1.5) ** 2) return null;
     return { level: best.level, levelName: grid.levels[best.level]?.name, country: best.c };
+  }
+
+  /** A country's world hexes by altitude level: [{level, name, color, cells}] for levels 1..7, or null. */
+  function terrainOf(iso3) {
+    if (!grid) return null;
+    const n = new Array(8).fill(0);
+    for (const cell of grid.cells) if (cell.c?.iso3 === iso3) n[cell.level]++;
+    return n.map((cells, level) => ({ level, name: grid.levels[level]?.name || `Level ${level}`, color: LEVEL_FILLS[level], cells })).slice(1);
   }
 
   function fitScale(w, h) {
@@ -427,10 +608,11 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
   }
 
   return {
-    blend, draw, hit, cellAt, setGrid, fitScale, focusOf, panMap, countries, insets,
+    blend, draw, hit, cellAt, setGrid, fitScale, focusOf, panMap, zoomMap, terrainOf, countries, insets,
     select(iso3) { if (byIso.has(iso3)) { selected = iso3; cache = null; } },
     get selected() { return selected; },
     hasInset: (iso3) => !!insets[iso3],
+    maskInset,
     worldBox: { x0: worldA[0], y0: worldA[1], x1: worldA[2], y1: worldA[3] },
   };
 }
