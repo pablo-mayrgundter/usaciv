@@ -35,14 +35,20 @@ the sphere, so they tile at every zoom and through the blend.
 under the camera transform. Still frames cost about 0.1 ms; a spinning frame rebuilds in about 19 ms (headless,
 software raster). While the globe hides the U.S. map, that map is not re-rendered.
 
-**3D terraces (WebGL).** The altitude terraces are a stepped mesh (`web/js/render/terraceGL.js`): a prism per land
-cell, with a wall down to each lower neighbour. The vertex shader repeats the 2D frame projection (centre, turn,
-horizon, per-vertex blend), and adds two kinds of height that fade out into the inset: radial (relief along the
-rim) and an oblique lift up the screen (a few px per level, growing with the cells on screen), so south-facing
-walls show everywhere, like a strategy map seen from a little south of overhead. Light comes from the view's upper
-left. The mesh renders to an offscreen canvas, drawn between the country fills and the borders. The flat fills and
-borders are lifted about a coast level to sit with it. Without WebGL (or after a lost context) the 2D terraces
-remain.
+**One 3D world (WebGL).** With WebGL, everything on the globe is one mesh (`web/js/render/terraceGL.js`): the land
+is the world grid's cells, each a prism at its altitude level with a wall down to each lower neighbour, and borders
+are lines along cell edges between two countries (the selected country's outline in gold). The 2D country polygons
+are no longer drawn on the globe (they stay for hit-testing, labels and the no-WebGL fallback), so nothing can
+disagree with the mesh: two layers that did (flat polygons under raised, screen-shifted terraces) were behind the
+breaks along the 84°E cut and the warping near the rim. The camera is a real one: an orthographic globe seen from a
+little south of overhead, tilting from straight down (whole globe) to 38° (zoomed in), with level-to-level height a
+few px at any zoom. Tilt and heights go to zero blending into an inset. The vertex shader and `frameProjection` (for
+labels, hit-testing and the zoom anchor) are the same projection. Light comes from the view's upper left.
+
+**Progressive detail for every country.** A second, 3× finer level of the world grid (`worldgrid-180.json`, cells
+~40 km across) fades in over the coarse one as you zoom in, anywhere. The browser never builds the whole fine grid
+(2 s, 450 MB): `web/js/geo/geodesicFace.js` builds one icosahedron face at a time from its own lattice (a cell on a
+face edge is built as a piece per face), for the faces in view, prebuilt in idle time.
 
 **Panning and zooming on the globe** are relative to the view. The globe stays north-up and turns like a
 turntable: side to side spins it about its axis (so near a pole a pan circles the pole), up and down tilts it.
@@ -70,10 +76,9 @@ a second inset will need either its own camera space or a shared one (an open de
 ## Next
 
 - **A flat ↔ globe toggle** (`see-210.s1`, #37). Equal Earth is still in `web/js/geo/projection.js` for the flat mode.
-- **Progressive detail for every country:** finer world grids as you zoom (frequency 60 → 180 → …), so every country
-  gains detail continuously, and the U.S. map becomes the finest level rather than a separate layer.
-- **3D, next steps:** a perspective (tilted) camera; move the country fills and borders into WebGL too, so a
-  spinning frame does no 2D path building at all.
+- **More levels:** a third level (frequency 540, ~13 km) needs a finer DEM and finer coastlines than Natural Earth
+  1:110m; with it, the U.S. map could become the finest level of one grid instead of a separate layer.
+- **3D, next steps:** perspective instead of orthographic when zoomed in; the sea in WebGL too.
 - **Equal-area cells (#106):** cells from a flat-face subdivision vary in area by about 1.5×. Snyder's icosahedral
   equal-area projection would even them out.
 

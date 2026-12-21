@@ -1,7 +1,7 @@
 // node --test web/js/render/terraceGL.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
-import { terraceMesh, createTerraceGL } from "./terraceGL.js";
+import { terraceMesh, borderLines, createTerraceGL } from "./terraceGL.js";
 
 // two hex cells side by side: a level-3 cell next to a level-1 cell, and a water neighbour (level 0) all round
 const hex = (cx) => {
@@ -40,4 +40,16 @@ test("colours from hex and rgb() fills", () => {
 
 test("no WebGL (no document): null, so the caller keeps Canvas 2D", () => {
   assert.equal(createTerraceGL(cells, (j) => level[j]), null);
+});
+
+test("border lines: between two countries' land cells, and the selected country's outline (sea included)", () => {
+  const A = { iso3: "AAA" }, B = { iso3: "BBB" };
+  const owner = [A, B, null];
+  const cs = cells.map((c, k) => ({ ...c, c: owner[k] }));
+  const lv = (j) => (j < 0 ? 99 : level[j]);
+  const own = (j) => owner[j];
+  assert.equal(borderLines(cs, lv, own).length / 12, 2 * 2); // edge 0→1 of cell 0, edge 3 of cell 1: one line each
+  const sel = borderLines(cs, lv, own, A);
+  assert.equal(sel.length / 12, 2 * 6); // all six edges of cell 0 (one to B, five to the sea)
+  for (let i = 0; i < sel.length; i += 12) assert.ok(sel[i + 3] > 3); // on top of the cell
 });
