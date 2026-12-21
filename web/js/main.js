@@ -15,6 +15,7 @@ import { icon } from "./ui/icon.js";
 import { initSearch } from "./app/search.js";
 import { createResourceMenu } from "./ui/resourceMenu.js";
 import { createWorldLayer, countryTooltip } from "./render/worldLayer.js";
+import { createCountryPanel } from "./ui/countryPanel.js";
 import { createProjections, MEASURED_PROJECTION } from "./geo/projection.js";
 import { createEmitter, createHashState, createModes, createUi, createMapToggles } from "./app/api.js";
 import { drawHighlight, drawOverlays, invalidateHighlight, highlightBounds } from "./render/overlays.js";
@@ -62,6 +63,7 @@ async function main() {
   // The world beyond the U.S. map (render/worldLayer.js), once countries.json has loaded; blendNow is this frame's
   // world ↔ U.S. blend ({t: 0 world … 1 U.S., hex: hex map opacity}).
   let worldLayer = null;
+  let countryPanel = null; // ui/countryPanel.js, once the world has loaded
   let blendNow = { t: 1, hex: 1 };
   const state = {
     cities, lens: null, band: null, hoverCell: -1, selectedCity: null, selectedState: null, showResources: !!w.resources,
@@ -1265,16 +1267,21 @@ async function main() {
     setBand,
     flyTo(x, y, scale = cam.scale, ms = 750) { flyToVisible(x, y, scale, ms); },
     fitBounds,
-    home() { worldLayer?.select("USA"); const h = homeView(); cam.flyTo(h.x, h.y, h.s, 750); userMoved = false; requestDraw(); },
-    /** Select a country on the globe; with fly, turn the globe to it (the U.S., with its detailed map, flies home). */
+    home() { if (worldLayer && worldLayer.selected !== "USA") app.selectCountry("USA"); const h = homeView(); cam.flyTo(h.x, h.y, h.s, 750); userMoved = false; requestDraw(); },
+    /** Select a country on the globe (hash key `country`); with fly, turn the globe to it (the U.S., with its detailed
+     *  map, flies home). The panel shows any country but the U.S. */
     selectCountry(iso3, { fly = false } = {}) {
       if (!worldLayer) return;
-      worldLayer.select(iso3);
-      events.emit("country", { iso3: worldLayer.selected });
+      worldLayer.select(iso3 || "USA");
+      const sel = worldLayer.selected;
+      if (sel === "USA") countryPanel?.hide();
+      else countryPanel?.show(sel);
+      events.emit("country", { iso3: sel });
+      url.schedule();
       if (fly) {
-        if (iso3 === "USA") { app.home(); return; }
-        const f = worldLayer.focusOf(iso3);
-        if (f) cam.flyTo(f[0], f[1], cam.scale, 750);
+        if (sel === "USA") { app.home(); return; }
+        const f = worldLayer.focusOf(sel);
+        if (f) { cam.flyTo(f[0], f[1], cam.scale, 750); userMoved = true; }
       }
       requestDraw();
     },
@@ -1328,12 +1335,36 @@ async function main() {
     worldLayer = createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION));
     app.world = worldLayer;
     cam.panMap = worldLayer.panMap;
+    cam.zoomMap = worldLayer.zoomMap;
+    const cpEl = document.getElementById("country-panel");
+    if (cpEl) {
+      countryPanel = createCountryPanel({
+        el: cpEl, world: worldLayer,
+        onClose: () => app.selectCountry("USA"),
+        onCentre: (iso3) => app.selectCountry(iso3, { fly: true }),
+        onHome: () => app.home(),
+      });
+    }
+    url.register("country", {
+      get: () => (worldLayer.selected !== "USA" ? worldLayer.selected : null),
+      set: (v) => app.selectCountry(v ? String(v).toUpperCase() : "USA"),
+    });
+    // A link to a globe view: the first "at" was applied before the globe existed (when the U.S. map's zoom-out limit
+    // still held), so apply its zoom again now.
     updateMinScale();
+    const at = new URLSearchParams(location.hash.slice(1)).get("at")?.split(",").map(Number);
+    if (at?.length === 3 && at.every(Number.isFinite)) {
+      cam.stop();
+      cam.x = at[0];
+      cam.y = at[1];
+      cam.scale = cam.clampScale(fitScale() * 2 ** at[2]);
+    }
     requestDraw();
     // The coarse world hex grid with altitude terraces (optional too).
     return loadData("worldgrid").then((g) => {
       if (!g) return;
       worldLayer.setGrid(g);
+      if (worldLayer.selected !== "USA") countryPanel?.show(worldLayer.selected); // now with its terrain
       requestDraw();
     }).catch((err) => console.warn("world view: worldgrid.json failed to load", err));
   }).catch((err) => console.warn("world view: countries.json failed to load", err));

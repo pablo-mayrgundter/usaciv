@@ -21,9 +21,12 @@
 //   layer.focusOf(iso3) → [x, y] | null        a country's label point in map km
 //   layer.worldBox, layer.fitScale(w, h)       for the camera: the world in map km; the scale that fits the globe
 //   layer.panMap(x, y, dxKm, dyKm) → [x, y]    camera.panMap: on the globe, a pan turns it relative to the view
+//   layer.zoomMap(…) → [x, y]                  camera.zoomMap: on the globe, the point under the cursor stays put
+//   layer.terrainOf(iso3) → [{level, name, color, cells}]   a country's hexes by altitude level
 import { esc } from "../format.js";
 import { makeGeodesic, toXYZ, toLonLat } from "../geo/geodesic.js";
 import { R_EARTH_KM } from "../geo/projection.js";
+import { createTerraceGL } from "./terraceGL.js";
 
 // The blend, as multiples of the home view's scale: the inset below INSET_FROM, the globe past INSET_TO.
 const INSET_TO = 0.7, GLOBE_AT = 0.22;
@@ -43,6 +46,7 @@ const LEVEL_FILLS = [null, "#c9cf9a", "#a9bd7c", "#bdb87e", "#cbb07a", "#b38f66"
 const TINT = 0.4;
 const STEP_LIGHT = "rgba(255, 250, 230, 0.55)"; // terrace edges facing the north-west light
 const STEP_SHADE = "rgba(40, 28, 14, 0.5)"; // and away from it
+const COAST_UP = 1.5; // levels the flat country fills and borders stand up with the 3D terraces
 
 const D = Math.PI / 180;
 const hexRgb = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
@@ -65,7 +69,7 @@ const onSeam = (lon) => SEAMS.some((s) => Math.abs(lon - s) < 1e-6);
 
 export const DEFAULT_INSETS = { USA: { lon: -96, lat: 37.5, near: 28, far: 50 } };
 
-export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
+export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = true } = {}) {
   const countries = (data?.countries || []).map((c) => ({
     ...c,
     fill: FILLS[((c.mapcolor || 1) - 1) % FILLS.length],
@@ -137,13 +141,84 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
     const rot = n * (glon - proj.params.lon0) * D * lastBlend.t;
     const cr = Math.cos(rot), sr = Math.sin(rot);
     const u = (dx * cr - dy * sr) / R_EARTH_KM, v = (-dx * sr - dy * cr) / R_EARTH_KM; // east, north (radians)
-    let px = cl * co + u * -so + v * (-sl * co), py = cl * so + u * co + v * (-sl * so), pz = sl + v * cl;
-    const l = Math.hypot(px, py, pz); px /= l; py /= l; pz /= l;
+    // turn the centre along the great circle in that direction by that arc
+    const a = Math.hypot(u, v);
+    if (a < 1e-12) return [x, y];
+    const ca = Math.cos(a), sa = Math.sin(a) / a;
+    const px = ca * cl * co + sa * (u * -so + v * (-sl * co)), py = ca * cl * so + sa * (u * co + v * (-sl * so)), pz = ca * sl + sa * v * cl;
     let [lon, lat] = toLonLat(px, py, pz);
     lat = Math.max(-80, Math.min(84, lat));
     lon = ((lon - proj.lon0 + 180) % 360 + 360) % 360 - 180 + proj.lon0;
     return proj.albers(lon, lat);
   }
+
+  // The view's frame at map-km centre (x, y): its unit vectors and the screen rotation (as in frameProjection).
+  function viewFrame(x, y) {
+    const [glon, glat] = proj.albersInverse(x, y);
+    return viewFrameLonLat(glon, glat, lastBlend?.t || 0);
+  }
+  function viewFrameLonLat(glon, glat, t) {
+    const cl = Math.cos(glat * D), sl = Math.sin(glat * D), co = Math.cos(glon * D), so = Math.sin(glon * D);
+    const n = (Math.sin(proj.params.lat1 * D) + Math.sin(proj.params.lat2 * D)) / 2;
+    const rot = n * (glon - proj.params.lon0) * D * t;
+    return { c: [cl * co, cl * so, sl], e: [-so, co, 0], nn: [-sl * co, -sl * so, cl], cr: Math.cos(rot), sr: Math.sin(rot) };
+  }
+  // screen-km offset (y down) of unit vector P from the view centre, and back (points past the rim go onto it)
+  function offsetOf(f, P) {
+    const u = R_EARTH_KM * (P[0] * f.e[0] + P[1] * f.e[1] + P[2] * f.e[2]), v = R_EARTH_KM * (P[0] * f.nn[0] + P[1] * f.nn[1] + P[2] * f.nn[2]);
+    return [u * f.cr - v * f.sr, -u * f.sr - v * f.cr];
+  }
+  function pointAt(f, ox, oy) {
+    let u = (ox * f.cr - oy * f.sr) / R_EARTH_KM, v = (-ox * f.sr - oy * f.cr) / R_EARTH_KM;
+    const r = Math.hypot(u, v);
+    if (r > 1) { u /= r; v /= r; }
+    const z = Math.sqrt(Math.max(0, 1 - u * u - v * v));
+    return [0, 1, 2].map((i) => z * f.c[i] + u * f.e[i] + v * f.nn[i]);
+  }
+  // A zoom on the globe keeps the globe point under the cursor fixed: find the centre that puts that point at its new
+  // screen offset. A first guess turns along the cursor's direction by the difference of the two arcs (orthographic:
+  // offset r ↔ arc asin(r / R)); a few corrections then absorb the globe staying north-up as it turns.
+  function zoomMap(x, y, ox, oy, ox2, oy2) {
+    if (!lastBlend || lastBlend.t >= 0.5) return [x + ox - ox2, y + oy - oy2];
+    const R = R_EARTH_KM;
+    const r = Math.hypot(ox, oy), r2 = Math.hypot(ox2, oy2);
+    if (r < 1e-9) return [x, y];
+    const P = pointAt(viewFrame(x, y), ox, oy);
+    const arc = (q) => R * Math.asin(Math.min(1, q / R));
+    const k = (arc(r) - arc(r2)) / r;
+    let [nx, ny] = panMap(x, y, ox * k, oy * k);
+    for (let i = 0; i < 4; i++) {
+      const f = viewFrame(nx, ny);
+      const [gx, gy] = offsetOf(f, P);
+      const ex = gx - ox2, ey = gy - oy2;
+      if (Math.hypot(ex, ey) < 0.5) break;
+      const depth = Math.max(0.3, P[0] * f.c[0] + P[1] * f.c[1] + P[2] * f.c[2]); // how much a turn moves the point
+      [nx, ny] = panMap(nx, ny, ex / depth, ey / depth);
+    }
+    return [nx, ny];
+  }
+
+  // The terraces' WebGL renderer, made on first use; null where WebGL is unavailable (or was lost): Canvas 2D then.
+  let gl = null, glTried = false;
+  function terraceGL() {
+    if (!webgl || !grid) return null;
+    if (!glTried) {
+      glTried = true;
+      try {
+        gl = createTerraceGL(grid.cells, (j) => grid.level[j]);
+      } catch (err) {
+        console.warn("world terraces: WebGL unavailable, using Canvas 2D", err);
+        gl = null;
+      }
+    }
+    if (gl?.lost) {
+      gl = null;
+      cache = null; // rebuild with the 2D terrace paths
+    }
+    return gl;
+  }
+  // The oblique lift of the 3D terraces, px per level: grows with the cells on screen, up to a few px.
+  const liftPx = (rpx) => Math.min(2.4, 0.1 * rpx);
 
   function blend(cam) {
     const g = proj.albersInverse(cam.x, cam.y);
@@ -188,9 +263,12 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
       const centres = [];
       const pts = new Float64Array(14);
       const ctr = new Float64Array(2);
+      const paths = !terraceGL();
       for (const cell of grid.cells) {
         if (dot(cell.p, 0, b) < 0.02) continue; // the far side (and, zoomed in, it is off screen anyway)
         project(cell.p, 0, ctr, 0);
+        centres.push(cell, ctr[0], ctr[1]);
+        if (!paths) continue;
         const m = cell.k;
         for (let d = 0; d < m; d++) project(cell.q, 5 * d, pts, 2 * d);
         let path = fills.get(cell.fill);
@@ -198,7 +276,6 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
         path.moveTo(pts[0], pts[1]);
         for (let d = 1; d < m; d++) path.lineTo(pts[2 * d], pts[2 * d + 1]);
         path.closePath();
-        centres.push(cell, ctr[0], ctr[1]);
         for (let d = 0; d < m; d++) {
           const j = cell.edgeNb[d];
           if (grid.level[j] >= cell.level) continue;
@@ -239,6 +316,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
       }
       return false;
     }));
+    const dpr = ctx.getTransform().a || 1; // the caller's css px → device px
     const globeA = 1 - b.t;
     // Space around the globe, and the globe's sea, fading as the inset takes over.
     if (globeA > 0.01) {
@@ -260,15 +338,31 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
       ctx.stroke();
       ctx.restore();
     }
+    const rpx = grid ? grid.R * k : 0;
+    const tgl = rpx >= 0.6 ? terraceGL() : null;
+    // With the 3D terraces standing up the screen, the flat fills and borders sit about a coast level up with them.
+    const up = tgl ? COAST_UP * liftPx(rpx) * (1 - b.t) : 0;
     ctx.save();
-    ctx.transform(k, 0, 0, k, cam.w / 2 - cam.x * k, cam.h / 2 - cam.y * k); // map km → css px
+    ctx.transform(k, 0, 0, k, cam.w / 2 - cam.x * k, cam.h / 2 - cam.y * k - up); // map km → css px
     ctx.lineJoin = "round";
     for (const s of shown) {
       ctx.fillStyle = s.c.fill;
       ctx.fill(s.fill, "evenodd");
     }
-    const rpx = grid ? grid.R * k : 0;
-    if (cache.terr && rpx >= 0.6) {
+    if (tgl) {
+      const f = viewFrameLonLat(b.g[0], b.g[1], b.t);
+      const img = tgl.render({
+        c: f.c, e: f.e, n: f.nn, cr: f.cr, sr: f.sr, t: b.t, full: b.t >= 1, x: cam.x, y: cam.y, scale: k,
+        w: cam.w, h: cam.h, dpr, lift: liftPx(rpx), R: R_EARTH_KM,
+        cosFar: COS_FAR, cosNear: COS_NEAR,
+      });
+      if (img) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(img, 0, 0);
+        ctx.restore();
+      }
+    } else if (cache.terr && rpx >= 0.6) {
       for (const [fill, path] of cache.terr.fills) {
         ctx.fillStyle = fill;
         ctx.fill(path);
@@ -348,6 +442,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
     }
     // cell "radius" in km, for when to draw the terrace steps
     const R = R_EARTH_KM * Math.sqrt((4 * Math.PI) / geo.size / 2.6);
+    if (gl) gl.lost = true; // the old mesh's context is dropped with it
+    gl = null;
+    glTried = false;
     grid = { cells, level, owner, R, levels: gdata.levels || [] };
     cache = null;
   }
@@ -405,13 +502,23 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
     if (!cache?.terr) return null;
     const [x, y] = cam.toWorld(mx, my);
     const cs = cache.terr.centres;
+    // the 3D terraces stand up the screen by their level
+    const lift = terraceGL() && lastBlend ? (liftPx(grid.R * cam.scale) * (1 - lastBlend.t)) / cam.scale : 0;
     let best = null, bd = Infinity;
     for (let i = 0; i < cs.length; i += 3) {
-      const d = (cs[i + 1] - x) ** 2 + (cs[i + 2] - y) ** 2;
+      const d = (cs[i + 1] - x) ** 2 + (cs[i + 2] - lift * cs[i].level - y) ** 2;
       if (d < bd) { bd = d; best = cs[i]; }
     }
     if (!best || bd > (grid.R * 1.5) ** 2) return null;
     return { level: best.level, levelName: grid.levels[best.level]?.name, country: best.c };
+  }
+
+  /** A country's world hexes by altitude level: [{level, name, color, cells}] for levels 1..7, or null. */
+  function terrainOf(iso3) {
+    if (!grid) return null;
+    const n = new Array(8).fill(0);
+    for (const cell of grid.cells) if (cell.c?.iso3 === iso3) n[cell.level]++;
+    return n.map((cells, level) => ({ level, name: grid.levels[level]?.name || `Level ${level}`, color: LEVEL_FILLS[level], cells })).slice(1);
   }
 
   function fitScale(w, h) {
@@ -427,7 +534,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
   }
 
   return {
-    blend, draw, hit, cellAt, setGrid, fitScale, focusOf, panMap, countries, insets,
+    blend, draw, hit, cellAt, setGrid, fitScale, focusOf, panMap, zoomMap, terrainOf, countries, insets,
     select(iso3) { if (byIso.has(iso3)) { selected = iso3; cache = null; } },
     get selected() { return selected; },
     hasInset: (iso3) => !!insets[iso3],
