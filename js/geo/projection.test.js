@@ -52,3 +52,11 @@ test("Equal Earth inverse round-trips, and Equal Earth km maps onto equalEarth()
     assert.ok(Math.abs(x2 - x) < 1e-9 && Math.abs(y2 - y) < 1e-9);
   }
 });
+
+test("Albers inverse round-trips", () => {
+  const p = createProjections();
+  for (const [lon, lat] of [[-96, 37.5], [-124.2, 40.4], [-67, 44.8], [2.35, 48.86 - 0], [-150, 61]]) {
+    const [lon2, lat2] = p.albersInverse(...p.albers(lon, lat));
+    assert.ok(Math.abs(lon2 - lon) < 1e-6 && Math.abs(lat2 - lat) < 1e-6, `${lon},${lat} → ${lon2},${lat2}`);
+  }
+});

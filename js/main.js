@@ -223,7 +223,10 @@ async function main() {
     // Re-render when the cache misses the view, when the zoom has settled, or when a zoom-in gets too blurry.
     // A pinch counts as moving: the scale changes every pointer event, and re-rendering each one would stall.
     const settling = moving || gestureZoom;
-    if (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2) {
+    // Out on the globe the U.S. map is hidden: don't re-render it until it shows again.
+    blendNow = worldLayer ? worldLayer.blend(cam) : { t: 1, hex: 1 };
+    const hidden = c && blendNow.hex <= 0.02;
+    if (!hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2)) {
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
@@ -238,11 +241,10 @@ async function main() {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
-    blendNow = worldLayer ? worldLayer.blend(cam.scale, cam.fitScale) : { t: 1, hex: 1 };
     const hexA = blendNow.hex;
     if (worldLayer) {
-      worldLayer.draw(ctx, cam, blendNow.t);
-      // Zoomed out, the centre may roam the whole world; at U.S. zoom it stays on the U.S. map.
+      worldLayer.draw(ctx, cam, blendNow);
+      // Zoomed out, the centre may roam the whole globe; at U.S. zoom it stays on the U.S. map.
       const wb = worldLayer.worldBox, u = 1 - hexA;
       cam.bounds = { x0: wb.x0 * u, y0: wb.y0 * u, x1: cam.worldW + (wb.x1 - cam.worldW) * u, y1: cam.worldH + (wb.y1 - cam.worldH) * u };
     }
@@ -1040,9 +1042,11 @@ async function main() {
       return;
     }
     lastTap = { t: now, x: mx, y: my };
-    // Zoomed out to the world: a click on the U.S. goes back to the U.S. map; other countries have no panel yet.
+    // Zoomed out to the globe: a click selects a country and turns the globe to it. A country with a detailed map
+    // (an inset: today the U.S.) is the one zooming in reaches; the U.S. flies home.
     if (worldLayer && blendNow.hex < 0.5) {
-      if (worldLayer.hit(mx, my, cam)?.iso3 === "USA") app.home();
+      const c = worldLayer.hit(mx, my, cam);
+      if (c) app.selectCountry(c.iso3, { fly: true });
       return;
     }
     // Resolve the target from the release position now; act once we know it was not a double click.
@@ -1261,7 +1265,19 @@ async function main() {
     setBand,
     flyTo(x, y, scale = cam.scale, ms = 750) { flyToVisible(x, y, scale, ms); },
     fitBounds,
-    home() { const h = homeView(); cam.flyTo(h.x, h.y, h.s, 750); userMoved = false; requestDraw(); },
+    home() { worldLayer?.select("USA"); const h = homeView(); cam.flyTo(h.x, h.y, h.s, 750); userMoved = false; requestDraw(); },
+    /** Select a country on the globe; with fly, turn the globe to it (the U.S., with its detailed map, flies home). */
+    selectCountry(iso3, { fly = false } = {}) {
+      if (!worldLayer) return;
+      worldLayer.select(iso3);
+      events.emit("country", { iso3: worldLayer.selected });
+      if (fly) {
+        if (iso3 === "USA") { app.home(); return; }
+        const f = worldLayer.focusOf(iso3);
+        if (f) cam.flyTo(f[0], f[1], cam.scale, 750);
+      }
+      requestDraw();
+    },
     visibleArea: () => visibleArea(),
     isMobile,
     // hit testing (screen css px)
@@ -1311,6 +1327,7 @@ async function main() {
     if (!d?.countries?.length) return;
     worldLayer = createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION));
     app.world = worldLayer;
+    cam.panMap = worldLayer.panMap;
     updateMinScale();
     requestDraw();
     // The coarse world hex grid with altitude terraces (optional too).
