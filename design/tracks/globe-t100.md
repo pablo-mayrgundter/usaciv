@@ -10,9 +10,12 @@
 is looking at. Panning spins it, and zooming in on any place keeps the globe (orthographic is locally flat). This
 replaces the U.S.-centred flat world map, which was cut at 84°E.
 
-**The selected country's detailed map is the inset.** One country is selected (the U.S. by default; a click on the
-globe selects another and turns the globe to it). If it has a detailed map (an *inset*: today only the U.S. hex map),
-zooming in on it blends the globe into that map's own projection:
+**Detailed maps are insets, wherever you look.** A country with a detailed map (an *inset*: today only the U.S. hex
+map) gets it whenever you zoom in near it, whatever country is selected. Zooming in goes through stages that never
+overlap mismatched geometry: the globe (below 0.2× the home zoom), then the globe bends into the inset's own
+projection (by 0.5×), and only then does the detailed map fade in (by 0.8×), masked to its own country and a
+little coast with a soft edge, so the world layer, not the detailed map's own drawing of the neighbours, shows
+around it. The bend is:
 `P(lon, lat) = lerp(Globe_g(lon, lat), Albers(lon, lat), t)`. The globe is placed so its centre g lands where Albers
 puts it, and is turned to Albers' local north as t grows, so the two meet with no seam. The blend only engages near
 the inset (fading out between 28° and 50° from its centre), so zooming in on France stays on the globe. Insets are a
@@ -41,9 +44,11 @@ left. The mesh renders to an offscreen canvas, drawn between the country fills a
 borders are lifted about a coast level to sit with it. Without WebGL (or after a lost context) the 2D terraces
 remain.
 
-**Panning and zooming on the globe** are relative to the view: a pan turns the globe along the view's own east and
-north, and a wheel or pinch zoom keeps the point under the cursor fixed (an exact anchor, corrected for the globe
-staying north-up as it turns).
+**Panning and zooming on the globe** are relative to the view. The globe stays north-up and turns like a
+turntable: side to side spins it about its axis (so near a pole a pan circles the pole), up and down tilts it.
+A wheel or pinch zoom keeps the point under the cursor fixed (an exact anchor, solved in a few steps). On the
+globe the camera is not boxed in; near the U.S. map it stays on it. Country outlines are split into steps of at
+most 1° along the great circle, so long edges (the 84°E cut in the source data) follow the globe.
 
 **Insets: what a second country needs.** An entry in the inset registry (`DEFAULT_INSETS`: its centre and the
 28°/50° hand-off distances), a detailed map in the camera's map km (today the U.S. hex map in its Albers), and
@@ -65,6 +70,8 @@ a second inset will need either its own camera space or a shared one (an open de
 ## Next
 
 - **A flat ↔ globe toggle** (`see-210.s1`, #37). Equal Earth is still in `web/js/geo/projection.js` for the flat mode.
+- **Progressive detail for every country:** finer world grids as you zoom (frequency 60 → 180 → …), so every country
+  gains detail continuously, and the U.S. map becomes the finest level rather than a separate layer.
 - **3D, next steps:** a perspective (tilted) camera; move the country fills and borders into WebGL too, so a
   spinning frame does no 2D path building at all.
 - **Equal-area cells (#106):** cells from a flat-face subdivision vary in area by about 1.5×. Snyder's icosahedral

@@ -151,6 +151,7 @@ async function main() {
       lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter, selectedCity: state.selectedCity, hits: hitsOut,
       layers: staticLayers, app,
     });
+    if (worldLayer) worldLayer.maskInset(cctx, vp); // the world layer shows around the U.S., not the map's own
     cache.hits = { resources: hitsOut.resources || [] };
     cache.vp = vp;
     cache.key = cacheKey();
@@ -246,15 +247,17 @@ async function main() {
     const hexA = blendNow.hex;
     if (worldLayer) {
       worldLayer.draw(ctx, cam, blendNow);
-      // Zoomed out, the centre may roam the whole globe; at U.S. zoom it stays on the U.S. map.
+      // On the globe the centre may go anywhere (the globe's own pan keeps it off the poles; a box in map km would
+      // stop it near the poles, where map km stretch around the 84°E cut). With the U.S. map showing, it stays on it.
       const wb = worldLayer.worldBox, u = 1 - hexA;
-      cam.bounds = { x0: wb.x0 * u, y0: wb.y0 * u, x1: cam.worldW + (wb.x1 - cam.worldW) * u, y1: cam.worldH + (wb.y1 - cam.worldH) * u };
+      cam.bounds = hexA <= 0 ? { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity }
+        : { x0: wb.x0 * u, y0: wb.y0 * u, x1: cam.worldW + (wb.x1 - cam.worldW) * u, y1: cam.worldH + (wb.y1 - cam.worldH) * u };
     }
     const [dx, dy] = cam.toScreen(vp.x0, vp.y0);
     if (hexA > 0) {
       ctx.save();
       if (worldLayer) {
-        // The cache paints ocean over the whole view; with the world drawn underneath, keep it to the U.S. map.
+        // keep it to the U.S. map (it is also masked to the U.S. and its coast)
         const [rx0, ry0] = cam.toScreen(0, 0), [rx1, ry1] = cam.toScreen(cam.worldW, cam.worldH);
         ctx.beginPath();
         ctx.rect(rx0, ry0, rx1 - rx0, ry1 - ry0);
@@ -1336,6 +1339,7 @@ async function main() {
     app.world = worldLayer;
     cam.panMap = worldLayer.panMap;
     cam.zoomMap = worldLayer.zoomMap;
+    cache.key = null; // re-render the U.S. map, masked to the U.S. now that the world shows around it
     const cpEl = document.getElementById("country-panel");
     if (cpEl) {
       countryPanel = createCountryPanel({
