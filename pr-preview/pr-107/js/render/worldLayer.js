@@ -1,0 +1,423 @@
+// The world beyond the U.S. map (roadmap geo-t100, globe-t100): a globe of every country (countries.json) and the
+// icosahedral world hex grid with its altitude terraces (worldgrid.json), drawn under the detailed hex map.
+//
+// Zoomed out you see an orthographic globe centred wherever the camera is: panning spins it. Zooming in on the
+// selected country, if it has a detailed map (an "inset"; today only the U.S. hex map), the globe blends into that
+// map's own projection (Albers), so the two meet with no seam:
+//   P(lon, lat) = lerp(Globe_g(lon, lat), Albers(lon, lat), t)
+// where Globe_g is the globe centred on g, the camera's centre, and placed so g lands where Albers puts it. Away from
+// the selected country's inset, t stays 0 and zooming in just zooms the globe.
+//
+// The camera keeps living in the inset's map km (so permalinks, the minimap and flights work as before): g is the
+// inverse Albers of the camera centre.
+//
+//   createWorldLayer(data, proj, {insets}) → layer
+//   layer.blend(cam) → {t, hex, g}             t: 0 globe … 1 inset; hex: the inset map's opacity; g: [lon, lat]
+//   layer.draw(ctx, cam, b)                    ctx in css px (dpr transform set by the caller), b from blend()
+//   layer.hit(mx, my, cam) → country | null    among the countries drawn in the last frame
+//   layer.cellAt(mx, my, cam) → {level, levelName, country} | null
+//   layer.setGrid(worldgrid.json)              the world hex grid (built here from its frequency, ~0.2 s)
+//   layer.select(iso3) / layer.selected        the selected country; its inset (if any) is the one zooming in reaches
+//   layer.focusOf(iso3) → [x, y] | null        a country's label point in map km
+//   layer.worldBox, layer.fitScale(w, h)       for the camera: the world in map km; the scale that fits the globe
+import { esc } from "../format.js";
+import { makeGeodesic, toXYZ, toLonLat } from "../geo/geodesic.js";
+import { R_EARTH_KM } from "../geo/projection.js";
+
+// The blend, as multiples of the home view's scale: the inset below INSET_FROM, the globe past INSET_TO.
+const INSET_TO = 0.7, GLOBE_AT = 0.22;
+const HEX_FROM = 0.45, HEX_TO = 0.9; // the inset's hex map fades in over this part of t
+
+const FILLS = ["#cdbd8f", "#b9c28f", "#d3b690", "#a8b98e", "#c6a98a", "#bfb486", "#d6c79c"]; // by MAPCOLOR7
+const BORDER = "rgba(70, 52, 30, 0.55)";
+const SELECTED = "rgba(250, 214, 120, 0.95)";
+const LABEL = "#3a2c18";
+const LABEL_HALO = "rgba(245, 236, 210, 0.75)";
+const SPACE = "#070d16";
+const GLOBE_SEA = "#163a5c";
+const RIM = "rgba(140, 190, 235, 0.35)";
+// Altitude level colours (0 water is the sea), tinted toward the country's fill by TINT.
+const LEVEL_FILLS = [null, "#c9cf9a", "#a9bd7c", "#bdb87e", "#cbb07a", "#b38f66", "#93745a", "#e9e5da"];
+const TINT = 0.4;
+const STEP_LIGHT = "rgba(255, 250, 230, 0.55)"; // terrace edges facing the north-west light
+const STEP_SHADE = "rgba(40, 28, 14, 0.5)"; // and away from it
+
+const D = Math.PI / 180;
+const hexRgb = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
+const mix = (a, b, u) => {
+  const A = hexRgb(a), B = hexRgb(b);
+  return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * u)).join(",")})`;
+};
+const smooth = (a, b, x) => {
+  const u = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return u * u * (3 - 2 * u);
+};
+const angDeg = (a, b) => {
+  const [x1, y1, z1] = toXYZ(a[0], a[1]), [x2, y2, z2] = toXYZ(b[0], b[1]);
+  return Math.acos(Math.max(-1, Math.min(1, x1 * x2 + y1 * y2 + z1 * z2))) / D;
+};
+// Natural Earth's cut lines (the map's back meridian at 84°E, and the antimeridian splits of Russia and Fiji): edges
+// along them are not borders and are not stroked.
+const SEAMS = [84, -276, -180, 180];
+const onSeam = (lon) => SEAMS.some((s) => Math.abs(lon - s) < 1e-6);
+
+export const DEFAULT_INSETS = { USA: { lon: -96, lat: 37.5, near: 28, far: 50 } };
+
+export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS } = {}) {
+  const countries = (data?.countries || []).map((c) => ({
+    ...c,
+    fill: FILLS[((c.mapcolor || 1) - 1) % FILLS.length],
+  }));
+  // Each vertex once on the sphere (xyz) and once in Albers (map km); a frame is then a rotation and a lerp.
+  let worldA = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const c of countries) {
+    c.v = c.rings.map((r) => {
+      const n = r.length / 2;
+      const q = new Float64Array(n * 5); // x, y, z, albers x, albers y
+      const seam = new Uint8Array(n); // edge k (k → k+1) lies on a cut line
+      for (let k = 0; k < n; k++) {
+        const lon = r[2 * k], lat = r[2 * k + 1];
+        const [x, y, z] = toXYZ(lon, lat);
+        const [ax, ay] = proj.albers(lon, lat);
+        q.set([x, y, z, ax, ay], 5 * k);
+        const k2 = (k + 1) % n;
+        const lon2 = r[2 * k2];
+        seam[k] = onSeam(lon) && onSeam(lon2) && Math.abs(lon - lon2) < 1e-6 ? 1 : 0;
+        worldA = [Math.min(worldA[0], ax), Math.min(worldA[1], ay), Math.max(worldA[2], ax), Math.max(worldA[3], ay)];
+      }
+      return { q, seam };
+    });
+    c.focus = c.label && c.label[0] != null ? c.label : [c.rings[0][0], c.rings[0][1]];
+  }
+  const byIso = new Map(countries.map((c) => [c.iso3, c]));
+  let selected = "USA";
+
+  let grid = null; // {cells, levels, owner, level}
+  let cache = null; // {key, b, countries: [{c, fill: Path2D, edge: Path2D, rings}], terr}
+  let shown = [];
+
+  // The frame's projection: the globe centred on g (oriented like Albers at g by t), blended into Albers by t.
+  function frameProjection(b, cam) {
+    const [glon, glat] = b.g;
+    const cl = Math.cos(glat * D), sl = Math.sin(glat * D), co = Math.cos(glon * D), so = Math.sin(glon * D);
+    const c = [cl * co, cl * so, sl], e = [-so, co, 0], nn = [-sl * co, -sl * so, cl];
+    const [gx, gy] = [cam.x, cam.y]; // = Albers(g)
+    // Albers' local rotation at g, applied by t so the globe turns to meet the inset as it blends.
+    const n = (Math.sin(proj.params.lat1 * D) + Math.sin(proj.params.lat2 * D)) / 2;
+    const rot = n * (glon - proj.params.lon0) * D * b.t;
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    const t = b.t, R = R_EARTH_KM;
+    // q: [x, y, z, ax, ay] at k → writes [px, py] to out at o; returns the depth (dot with the centre).
+    return function project(q, k, out, o) {
+      const x = q[k], y = q[k + 1], z = q[k + 2];
+      const d = x * c[0] + y * c[1] + z * c[2];
+      let u = R * (x * e[0] + y * e[1] + z * e[2]), v = R * (x * nn[0] + y * nn[1] + z * nn[2]);
+      if (d < 0) { const s = R / (Math.hypot(u, v) || 1); u *= s; v *= s; } // behind: onto the horizon
+      const ox = gx + u * cr - v * sr, oy = gy - u * sr - v * cr;
+      out[o] = ox + (q[k + 3] - ox) * t;
+      out[o + 1] = oy + (q[k + 4] - oy) * t;
+      return d;
+    };
+  }
+
+  function blend(cam) {
+    const g = proj.albersInverse(cam.x, cam.y);
+    const inset = insets[selected];
+    const tz = smooth(Math.log(GLOBE_AT), Math.log(INSET_TO), Math.log(Math.max(1e-6, cam.scale / (cam.fitScale || 1))));
+    const engage = inset ? 1 - smooth(inset.near, inset.far, angDeg(g, [inset.lon, inset.lat])) : 0;
+    const t = tz * engage;
+    return { t, hex: smooth(HEX_FROM, HEX_TO, t), g };
+  }
+
+  function build(b, cam) {
+    const project = frameProjection(b, cam);
+    const tmp = new Float64Array(2);
+    const cs = [];
+    for (const c of countries) {
+      const fill = new Path2D(), edge = new Path2D();
+      let front = false;
+      const rings = c.v.map(({ q, seam }) => {
+        const n = q.length / 5;
+        const r = new Float64Array(n * 2);
+        for (let k = 0; k < n; k++) {
+          if (project(q, 5 * k, r, 2 * k) > 0) front = true;
+        }
+        for (let k = 0; k < n; k++) {
+          if (k === 0) fill.moveTo(r[0], r[1]); else fill.lineTo(r[2 * k], r[2 * k + 1]);
+          const k2 = (k + 1) % n;
+          // stroke only the visible, real-border edges
+          if (!seam[k] && (b.t >= 1 || (dot(q, 5 * k, b) > 0 && dot(q, 5 * k2, b) > 0))) {
+            edge.moveTo(r[2 * k], r[2 * k + 1]);
+            edge.lineTo(r[2 * k2], r[2 * k2 + 1]);
+          }
+        }
+        fill.closePath();
+        return r;
+      });
+      if (front || b.t >= 1) cs.push({ c, fill, edge, rings, focus: projectLonLat(project, c.focus, tmp) });
+    }
+    let terr = null;
+    if (grid) {
+      const fills = new Map();
+      const light = new Path2D(), shade = new Path2D();
+      const centres = [];
+      const pts = new Float64Array(14);
+      const ctr = new Float64Array(2);
+      for (const cell of grid.cells) {
+        if (dot(cell.p, 0, b) < 0.02) continue; // the far side (and, zoomed in, it is off screen anyway)
+        project(cell.p, 0, ctr, 0);
+        const m = cell.k;
+        for (let d = 0; d < m; d++) project(cell.q, 5 * d, pts, 2 * d);
+        let path = fills.get(cell.fill);
+        if (!path) fills.set(cell.fill, (path = new Path2D()));
+        path.moveTo(pts[0], pts[1]);
+        for (let d = 1; d < m; d++) path.lineTo(pts[2 * d], pts[2 * d + 1]);
+        path.closePath();
+        centres.push(cell, ctr[0], ctr[1]);
+        for (let d = 0; d < m; d++) {
+          const j = cell.edgeNb[d];
+          if (grid.level[j] >= cell.level) continue;
+          const d2 = (d + 1) % m;
+          const mx = (pts[2 * d] + pts[2 * d2]) / 2 - ctr[0], my = (pts[2 * d + 1] + pts[2 * d2 + 1]) / 2 - ctr[1];
+          const p = -mx - my > 0 ? light : shade; // faces up-left: lit
+          p.moveTo(pts[2 * d], pts[2 * d + 1]);
+          p.lineTo(pts[2 * d2], pts[2 * d2 + 1]);
+        }
+      }
+      terr = { fills, light, shade, centres };
+    }
+    cache = { key: cacheKey(b), b, countries: cs, terr };
+  }
+
+  // depth of an xyz point (q at k) toward the globe centre g
+  function dot(q, k, b) {
+    const [glon, glat] = b.g;
+    const cl = Math.cos(glat * D);
+    return q[k] * cl * Math.cos(glon * D) + q[k + 1] * cl * Math.sin(glon * D) + q[k + 2] * Math.sin(glat * D);
+  }
+  function projectLonLat(project, [lon, lat], out) {
+    const [x, y, z] = toXYZ(lon, lat);
+    const [ax, ay] = proj.albers(lon, lat);
+    const d = project([x, y, z, ax, ay], 0, out, 0);
+    return [out[0], out[1], d];
+  }
+  const cacheKey = (b) => `${b.t >= 1 ? "inset" : `${b.g[0].toFixed(5)},${b.g[1].toFixed(5)},${b.t.toFixed(5)}`}|${grid ? 1 : 0}`;
+
+  function draw(ctx, cam, b) {
+    if (!cache || cache.key !== cacheKey(b)) build(b, cam);
+    const k = cam.scale;
+    const view = cam.view();
+    const pad = 20 / k;
+    shown = cache.countries.filter(({ rings }) => rings.some((r) => {
+      for (let i = 0; i < r.length; i += 2) {
+        if (r[i] > view.x0 - pad && r[i] < view.x1 + pad && r[i + 1] > view.y0 - pad && r[i + 1] < view.y1 + pad) return true;
+      }
+      return false;
+    }));
+    const globeA = 1 - b.t;
+    // Space around the globe, and the globe's sea, fading as the inset takes over.
+    if (globeA > 0.01) {
+      const [sx, sy] = cam.toScreen(cam.x, cam.y);
+      const rpx = R_EARTH_KM * k;
+      ctx.save();
+      ctx.globalAlpha = globeA;
+      ctx.fillStyle = SPACE;
+      ctx.fillRect(0, 0, cam.w, cam.h);
+      ctx.beginPath();
+      ctx.arc(sx, sy, rpx, 0, 2 * Math.PI);
+      const grad = ctx.createRadialGradient(sx - rpx * 0.3, sy - rpx * 0.3, rpx * 0.1, sx, sy, rpx);
+      grad.addColorStop(0, "#21507a");
+      grad.addColorStop(1, GLOBE_SEA);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = RIM;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.transform(k, 0, 0, k, cam.w / 2 - cam.x * k, cam.h / 2 - cam.y * k); // map km → css px
+    ctx.lineJoin = "round";
+    for (const s of shown) {
+      ctx.fillStyle = s.c.fill;
+      ctx.fill(s.fill, "evenodd");
+    }
+    const rpx = grid ? grid.R * k : 0;
+    if (cache.terr && rpx >= 0.6) {
+      for (const [fill, path] of cache.terr.fills) {
+        ctx.fillStyle = fill;
+        ctx.fill(path);
+      }
+      if (rpx >= 2.5) {
+        ctx.lineCap = "round";
+        ctx.lineWidth = Math.min(2.2, 0.35 + rpx * 0.12) / k;
+        ctx.strokeStyle = STEP_SHADE;
+        ctx.stroke(cache.terr.shade);
+        ctx.strokeStyle = STEP_LIGHT;
+        ctx.stroke(cache.terr.light);
+      }
+    }
+    ctx.lineWidth = 0.8 / k;
+    ctx.strokeStyle = BORDER;
+    for (const s of shown) ctx.stroke(s.edge);
+    const sel = shown.find((s) => s.c.iso3 === selected);
+    if (sel && b.hex < 0.5) {
+      ctx.lineWidth = 2 / k;
+      ctx.strokeStyle = SELECTED;
+      ctx.stroke(sel.edge);
+    }
+    ctx.restore();
+    ctx.save();
+    drawLabels(ctx, cam, b);
+    ctx.restore();
+  }
+
+  function setGrid(gdata) {
+    if (!gdata?.grid?.frequency || !gdata.level) return;
+    const geo = makeGeodesic(gdata.grid.frequency);
+    if (geo.size !== gdata.level.length) return;
+    const level = Uint8Array.from(gdata.level, (ch) => ch.charCodeAt(0) - 48);
+    const owner = new Array(geo.size).fill(null);
+    let i = 0;
+    for (const [run, k] of gdata.country_runs) {
+      const c = k >= 0 ? byIso.get(gdata.countries[k]) || null : null;
+      for (let n = 0; n < run; n++) owner[i++] = c;
+    }
+    const lonAround = (lon, ref) => lon + 360 * Math.round((ref - lon) / 360);
+    const unwrap = (lon) => ((lon - proj.lon0 + 180) % 360 + 360) % 360 - 180 + proj.lon0;
+    const fills = new Map();
+    const cells = [];
+    const P = geo.points;
+    for (let j = 0; j < geo.size; j++) {
+      if (!level[j]) continue;
+      const px = P[3 * j], py = P[3 * j + 1], pz = P[3 * j + 2];
+      const [lon, lat] = toLonLat(px, py, pz);
+      const ulon = unwrap(lon);
+      const [ax, ay] = proj.albers(ulon, lat);
+      const p = Float64Array.of(px, py, pz, ax, ay);
+      const cr = geo.corners[j];
+      const m = cr.length / 3;
+      const q = new Float64Array(5 * m);
+      const edgeNb = new Int32Array(m);
+      for (let d = 0; d < m; d++) {
+        // a hair outside the cell, so neighbours overlap and no seams show
+        let x = px + (cr[3 * d] - px) * 1.03, y = py + (cr[3 * d + 1] - py) * 1.03, z = pz + (cr[3 * d + 2] - pz) * 1.03;
+        const l = Math.hypot(x, y, z); x /= l; y /= l; z /= l;
+        const [clon, clat] = toLonLat(x, y, z);
+        const [cax, cay] = proj.albers(lonAround(clon, ulon), clat);
+        q.set([x, y, z, cax, cay], 5 * d);
+        // the neighbour across edge d → d+1: the one nearest the edge's midpoint
+        const d2 = (d + 1) % m;
+        const mx = cr[3 * d] + cr[3 * d2], my = cr[3 * d + 1] + cr[3 * d2 + 1], mz = cr[3 * d + 2] + cr[3 * d2 + 2];
+        let best = -1, bd = -Infinity;
+        for (const nb of geo.neighbours[j]) {
+          const s = P[3 * nb] * mx + P[3 * nb + 1] * my + P[3 * nb + 2] * mz;
+          if (s > bd) { bd = s; best = nb; }
+        }
+        edgeNb[d] = best;
+      }
+      const c = owner[j];
+      const key = `${level[j]}|${c?.fill || ""}`;
+      if (!fills.has(key)) fills.set(key, c ? mix(LEVEL_FILLS[level[j]], c.fill, TINT) : LEVEL_FILLS[level[j]]);
+      cells.push({ i: j, p, q, k: m, edgeNb, level: level[j], c, fill: fills.get(key) });
+    }
+    // cell "radius" in km, for when to draw the terrace steps
+    const R = R_EARTH_KM * Math.sqrt((4 * Math.PI) / geo.size / 2.6);
+    grid = { cells, level, owner, R, levels: gdata.levels || [] };
+    cache = null;
+  }
+
+  // Country names, the most prominent first (Natural Earth LABELRANK), more as you zoom in; no two overlap.
+  function drawLabels(ctx, cam, b) {
+    const zoom = cam.scale / fitScale(cam.w, cam.h); // 1 = the whole globe on screen
+    const maxRank = zoom < 1.3 ? 2 : zoom < 2.2 ? 3 : zoom < 4 ? 4 : zoom < 7 ? 5 : 6;
+    const list = shown.filter((s) => s.c.label && (s.c.labelrank ?? 9) <= maxRank && (b.t >= 1 || s.focus[2] > 0.25))
+      .sort((a, c) => (a.c.labelrank ?? 9) - (c.c.labelrank ?? 9) || (c.c.pop || 0) - (a.c.pop || 0));
+    const placed = [];
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const { c, focus } of list) {
+      const size = c.labelrank <= 2 ? 13 : c.labelrank <= 3 ? 11.5 : 10.5;
+      ctx.font = `${size}px "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif`;
+      const text = c.name.toUpperCase();
+      const [x, y] = cam.toScreen(focus[0], focus[1]);
+      const wpx = ctx.measureText(text).width + text.length * 1.2;
+      const box = [x - wpx / 2 - 3, y - size / 2 - 2, x + wpx / 2 + 3, y + size / 2 + 2];
+      if (box[2] < 0 || box[0] > cam.w || box[3] < 0 || box[1] > cam.h) continue;
+      if (placed.some((p) => box[0] < p[2] && p[0] < box[2] && box[1] < p[3] && p[1] < box[3])) continue;
+      placed.push(box);
+      ctx.letterSpacing = "1.2px";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = LABEL_HALO;
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = c.iso3 === selected ? "#5a3a08" : LABEL;
+      ctx.fillText(text, x, y);
+    }
+    ctx.letterSpacing = "0px";
+  }
+
+  function hit(mx, my, cam) {
+    const [x, y] = cam.toWorld(mx, my);
+    if (cache && cache.b.t < 1) { // off the globe's disk: nothing
+      const r = R_EARTH_KM * (1 - cache.b.t);
+      if (Math.hypot(x - cam.x, y - cam.y) > r && cache.b.t < 0.5) return null;
+    }
+    for (let k = shown.length - 1; k >= 0; k--) {
+      const { c, rings } = shown[k];
+      let inside = false;
+      for (const s of rings) {
+        for (let i = 0, j = s.length - 2; i < s.length; j = i, i += 2) {
+          const yi = s[i + 1], yj = s[j + 1];
+          if ((yi > y) !== (yj > y) && x < ((s[j] - s[i]) * (y - yi)) / (yj - yi) + s[i]) inside = !inside;
+        }
+      }
+      if (inside) return c;
+    }
+    return null;
+  }
+
+  function cellAt(mx, my, cam) {
+    if (!cache?.terr) return null;
+    const [x, y] = cam.toWorld(mx, my);
+    const cs = cache.terr.centres;
+    let best = null, bd = Infinity;
+    for (let i = 0; i < cs.length; i += 3) {
+      const d = (cs[i + 1] - x) ** 2 + (cs[i + 2] - y) ** 2;
+      if (d < bd) { bd = d; best = cs[i]; }
+    }
+    if (!best || bd > (grid.R * 1.5) ** 2) return null;
+    return { level: best.level, levelName: grid.levels[best.level]?.name, country: best.c };
+  }
+
+  function fitScale(w, h) {
+    return (Math.min(w, h) * 0.46) / R_EARTH_KM;
+  }
+
+  function focusOf(iso3) {
+    const c = byIso.get(iso3);
+    if (!c) return null;
+    let lon = c.focus[0];
+    lon = ((lon - proj.lon0 + 180) % 360 + 360) % 360 - 180 + proj.lon0;
+    return proj.albers(lon, c.focus[1]);
+  }
+
+  return {
+    blend, draw, hit, cellAt, setGrid, fitScale, focusOf, countries, insets,
+    select(iso3) { if (byIso.has(iso3)) { selected = iso3; cache = null; } },
+    get selected() { return selected; },
+    hasInset: (iso3) => !!insets[iso3],
+    worldBox: { x0: worldA[0], y0: worldA[1], x1: worldA[2], y1: worldA[3] },
+  };
+}
+
+/** Tooltip html for a country (Natural Earth's rough estimates until the country data pipeline, data-t100). */
+export function countryTooltip(c, cell) {
+  const fmt = (v) => (v >= 1e9 ? `${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}K` : String(v));
+  const lines = [`<b>${esc(c.name)}</b>`];
+  if (c.continent) lines.push(`<span class="muted">${esc(c.subregion || c.continent)}</span>`);
+  if (c.pop) lines.push(`Population ~${fmt(c.pop)}${c.pop_year ? ` <span class="muted">(${c.pop_year})</span>` : ""}`);
+  if (c.gdp_musd) lines.push(`GDP ~$${fmt(c.gdp_musd * 1e6)}${c.gdp_year ? ` <span class="muted">(${c.gdp_year})</span>` : ""}`);
+  if (cell?.levelName) lines.push(`Terrain: ${esc(cell.levelName)} <span class="muted">(level ${cell.level} of 7)</span>`);
+  lines.push(`<span class="muted">Rough estimates via Natural Earth</span>`);
+  return lines.join("<br>");
+}
