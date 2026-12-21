@@ -40,3 +40,15 @@ test("the blend runs from Equal Earth at t=0 to Albers at t=1", () => {
     assert.ok(d < 400, `EqualEarth vs Albers at ${q}: ${d.toFixed(0)} km`);
   }
 });
+
+test("Equal Earth inverse round-trips, and Equal Earth km maps onto equalEarth()", () => {
+  const p = createProjections();
+  for (const [lon, lat] of [[-96, 37.5], [2.35, 48.86], [151.2, -33.9], [-276 + 10, 70], [80, -10]]) {
+    const [x, y] = p.equalEarth(lon, lat);
+    const [X, Y] = p.mapToEeKm(x, y);
+    const [lon2, lat2] = p.eeKmToLonLat(X, Y);
+    assert.ok(Math.abs(lon2 - lon) < 1e-6 && Math.abs(lat2 - lat) < 1e-6, `${lon},${lat} → ${lon2},${lat2}`);
+    const [x2, y2] = p.eeKmToMap(X, Y);
+    assert.ok(Math.abs(x2 - x) < 1e-9 && Math.abs(y2 - y) < 1e-9);
+  }
+});
