@@ -6,7 +6,8 @@
 // lands on the same point. Zooming between them is a blend of the two: blend(t)(lon, lat) = lerp(EqualEarth,
 // Albers, t), so the world eases into the hex map with no seam (the 2D↔3D globe morph will work the same way).
 //
-//   createProjections(params) → {albers(lon, lat), equalEarth(lon, lat), at(t, lon, lat), lon0}
+//   createProjections(params) → {albers(lon, lat), equalEarth(lon, lat), at(t, lon, lat), eeKmToMap(X, Y),
+//                                mapToEeKm(x, y), eeKmToLonLat(X, Y), lon0}
 //   params: world.json `projection` ({min_x, max_y, margin, lon0, lat0, lat1, lat2}), or MEASURED_PROJECTION.
 //   Longitudes are expected unwrapped around lon0 (countries.json does this); nothing here wraps.
 
@@ -29,6 +30,19 @@ export function equalEarthRaw(lam, phi) {
     (2 * Math.sqrt(3) * lam * Math.cos(th)) / (3 * (9 * A4 * t6 * t2 + 7 * A3 * t6 + 3 * A2 * t2 + A1)),
     A4 * t6 * t2 * th + A3 * t6 * th + A2 * t2 * th + A1 * th,
   ];
+}
+
+/** Inverse of equalEarthRaw: [λ, φ] in radians from raw Equal Earth (Earth radii, y up). Newton on θ (as d3). */
+export function equalEarthRawInverse(x, y) {
+  let th = y;
+  for (let k = 0; k < 12; k++) {
+    const t2 = th * th, t6 = t2 * t2 * t2;
+    const d = (th * (A1 + A2 * t2 + t6 * (A3 + A4 * t2)) - y) / (A1 + 3 * A2 * t2 + t6 * (7 * A3 + 9 * A4 * t2));
+    th -= d;
+    if (Math.abs(d) < 1e-12) break;
+  }
+  const t2 = th * th, t6 = t2 * t2 * t2;
+  return [(M * x * (A1 + 3 * A2 * t2 + t6 * (7 * A3 + 9 * A4 * t2))) / Math.cos(th), Math.asin(Math.sin(th) / M)];
 }
 
 export function createProjections(params = MEASURED_PROJECTION) {
@@ -59,5 +73,13 @@ export function createProjections(params = MEASURED_PROJECTION) {
     const a = albers(lon, lat);
     return [e[0] + (a[0] - e[0]) * t, e[1] + (a[1] - e[1]) * t];
   }
-  return { albers, equalEarth, at, lon0: p.lon0, params: p };
+  // "Equal Earth km" (raw Equal Earth × R, y down, centred on lon0: the world hex grid's space, pipeline/build/
+  // worldgrid.py) ↔ map km and lon/lat. A plain shift, since equalEarth() is the same projection placed.
+  const eeKmToMap = (X, Y) => [X - ex0 * R_EARTH_KM + ax0, Y + ey0 * R_EARTH_KM + ay0];
+  const mapToEeKm = (x, y) => [x + ex0 * R_EARTH_KM - ax0, y - ey0 * R_EARTH_KM - ay0];
+  function eeKmToLonLat(X, Y) {
+    const [lam, phi] = equalEarthRawInverse(X / R_EARTH_KM, -Y / R_EARTH_KM);
+    return [p.lon0 + lam / RAD, phi / RAD];
+  }
+  return { albers, equalEarth, at, eeKmToMap, mapToEeKm, eeKmToLonLat, lon0: p.lon0, params: p };
 }

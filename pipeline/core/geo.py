@@ -192,3 +192,31 @@ def load_geojson(path) -> list[dict]:
 def bbox_intersects(points: Iterable[tuple[float, float]], bbox: tuple[float, float, float, float]) -> bool:
     x0, y0, x1, y1 = bbox
     return any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in points)
+
+
+# Equal Earth (Šavrič, Patterson & Jenny 2018), the world map's projection (roadmap geo-t100).
+# web/js/geo/projection.js mirrors this — keep the two in sync.
+_EE_A1, _EE_A2, _EE_A3, _EE_A4 = 1.340264, -0.081106, 0.000893, 0.003796
+_EE_M = math.sqrt(3) / 2
+
+
+def equal_earth_raw(lam: float, phi: float) -> tuple[float, float]:
+    """Raw Equal Earth in Earth radii, y up. λ in radians from the central meridian, φ in radians."""
+    th = math.asin(_EE_M * math.sin(phi))
+    t2 = th * th
+    t6 = t2 * t2 * t2
+    x = 2 * math.sqrt(3) * lam * math.cos(th) / (3 * (9 * _EE_A4 * t6 * t2 + 7 * _EE_A3 * t6 + 3 * _EE_A2 * t2 + _EE_A1))
+    y = _EE_A4 * t6 * t2 * th + _EE_A3 * t6 * th + _EE_A2 * t2 * th + _EE_A1 * th
+    return x, y
+
+
+class EqualEarth:
+    """lon/lat → Equal Earth km centred on lon0, y DOWN (north is negative). Longitudes are used as given (unwrapped
+    around lon0, as countries.json writes them); nothing wraps."""
+
+    def __init__(self, lon0: float = -96.0):
+        self.lon0 = lon0
+
+    def __call__(self, lon: float, lat: float) -> tuple[float, float]:
+        x, y = equal_earth_raw(math.radians(lon - self.lon0), math.radians(lat))
+        return x * R_EARTH_KM, -y * R_EARTH_KM

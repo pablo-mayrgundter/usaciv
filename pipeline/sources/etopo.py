@@ -46,3 +46,51 @@ class Etopo(Source):
             "lon": lon,
             "alt": alt,
         }
+
+
+# The whole world for the coarse world hex grid (roadmap geo-t100, #67): every 20th point (1/3°, ~37 km), from
+# 60°S (Antarctica is not on the map) to the pole. Only samples at or above -100 m are kept: the world grid takes
+# land and water from Natural Earth and needs ETOPO only for land altitude.
+WORLD_STRIDE = 20
+WORLD_LAT, WORLD_LON = (-60, 90), (-180, 180)
+WORLD_URL = (
+    "https://coastwatch.pfeg.noaa.gov/erddap/griddap/etopo180.csv"
+    f"?altitude%5B({WORLD_LAT[0]}):{WORLD_STRIDE}:({WORLD_LAT[1]})%5D%5B({WORLD_LON[0]}):{WORLD_STRIDE}:({WORLD_LON[1]})%5D"
+)
+WORLD_FILE = f"etopo_world_stride{WORLD_STRIDE}.csv"
+WORLD_MIN_ALT_M = -100
+
+
+class EtopoWorld(Source):
+    info = SourceInfo(
+        id="etopo_world",
+        title="ETOPO1 global relief model (world, coarse)",
+        publisher="NOAA National Centers for Environmental Information (via ERDDAP)",
+        homepage="https://www.ncei.noaa.gov/products/etopo-global-relief-model",
+        license="Public domain (U.S. Government work)",
+        description="Land elevation for the whole world, sampled every 1/3° (~37 km at the equator). Each world hex's "
+        "altitude level (0 water … 7 highest mountains) comes from the mean of the samples inside it.",
+        used_for=["World map altitude levels (terraces)"],
+    )
+
+    def fetch(self, force=False):
+        self.download(WORLD_URL, WORLD_FILE, force=force)
+
+    def process(self):
+        lat, lon, alt = [], [], []
+        with open(self.raw_dir / WORLD_FILE, newline="") as f:
+            rows = csv.reader(f)
+            next(rows), next(rows)  # header + units
+            for la, lo, al in rows:
+                if al == "NaN" or float(al) < WORLD_MIN_ALT_M:
+                    continue
+                lat.append(round(float(la), 3))
+                lon.append(round(float(lo), 3))
+                alt.append(int(float(al)))
+        return {
+            "vintage": f"ETOPO1, 1 arc-minute, every {WORLD_STRIDE}th point (1/3°), samples ≥ {WORLD_MIN_ALT_M} m",
+            "_files": [WORLD_FILE],
+            "lat": lat,
+            "lon": lon,
+            "alt": alt,
+        }
