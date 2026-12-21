@@ -580,6 +580,30 @@ Longitudes lie in [lon0 − 180, lon0 + 180] = [−276, 84]: every ring that cro
 there, so a projection centred on lon0 can use `lon − lon0` with no wrapping. The pop and GDP figures are placeholders
 until the country data pipeline (`data-t100`); the UI marks them as rough estimates.
 
+### worldgrid.json (loaded after countries.json)
+
+The coarse world hex grid (roadmap `geo-t100`, #67): 75 km hexes (3 × the U.S. map's) in Equal Earth km centred on
+lon0, each land hex with a country and an altitude level. Built by `pipeline/build/worldgrid.py` from
+`natural_earth_world` and `etopo_world` (ETOPO1 every 1/3°). About 56 kB. Optional: without it the world view shows
+flat country fills.
+
+```jsonc
+{
+  "version": 1, "vintage": "…", "sources": ["natural_earth_world", "etopo_world"],
+  "projection": {"name": "Equal Earth", "lon0": -96, "units": "km", "y": "down"},
+  "grid": {"radius": 75, "cols": 264, "rows": 136},   // odd-r pointy-top, as hexgrid.py / hex.js
+  "origin": [x, y],          // Equal Earth km of cell (0, 0)'s centre; cell centre = origin + hexgrid.center(col, row)
+  "levels": [{"id": 0, "name": "Water", "rule": "…"}, …],  // 0 water · 1 coast · 2 plains … 7 high mountains
+  "note": "…",
+  "countries": ["AFG", …],   // iso3, indexed by country_runs
+  "country_runs": [[run, k], …],  // per cell in index order, run-length encoded; k = -1 for water
+  "level": "000123…"         // one digit per cell, 0..7
+}
+```
+
+"Equal Earth km" is raw Equal Earth × 6371.0088 km with y down; `web/js/geo/projection.js` maps it to map km
+(`eeKmToMap`, a plain shift) and to lon/lat (`eeKmToLonLat`). Every country has at least one hex.
+
 ### military.json (eager)
 
 Built by `pipeline/build/military.py` from `mirta` (`sources/mirta.py`), `dmdc_personnel` (`sources/dmdc.py`),

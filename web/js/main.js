@@ -949,8 +949,8 @@ async function main() {
 
   function hover(mx, my) {
     if (worldLayer && blendNow.hex < 0.5) {
-      const c = worldLayer.hit(mx, my);
-      if (c) showHtmlTooltip(mx, my, countryTooltip(c));
+      const c = worldLayer.hit(mx, my, cam);
+      if (c) showHtmlTooltip(mx, my, countryTooltip(c, worldLayer.cellAt(mx, my, cam)));
       else hideTooltip();
       return;
     }
@@ -1042,7 +1042,7 @@ async function main() {
     lastTap = { t: now, x: mx, y: my };
     // Zoomed out to the world: a click on the U.S. goes back to the U.S. map; other countries have no panel yet.
     if (worldLayer && blendNow.hex < 0.5) {
-      if (worldLayer.hit(mx, my)?.iso3 === "USA") app.home();
+      if (worldLayer.hit(mx, my, cam)?.iso3 === "USA") app.home();
       return;
     }
     // Resolve the target from the release position now; act once we know it was not a double click.
@@ -1313,6 +1313,12 @@ async function main() {
     app.world = worldLayer;
     updateMinScale();
     requestDraw();
+    // The coarse world hex grid with altitude terraces (optional too).
+    return loadData("worldgrid").then((g) => {
+      if (!g) return;
+      worldLayer.setGrid(g);
+      requestDraw();
+    }).catch((err) => console.warn("world view: worldgrid.json failed to load", err));
   }).catch((err) => console.warn("world view: countries.json failed to load", err));
 }
 
