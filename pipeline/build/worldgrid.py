@@ -18,10 +18,13 @@ from ..core.geodesic import GeodesicGrid, to_xyz
 from ..core.store import load_interim, write_web
 from .countries import cut_lon, cut_ring
 
-REQUIRES = ["natural_earth_world", "etopo_world"]
-PRODUCES = ["worldgrid.json"]
+REQUIRES = ["natural_earth_world", "etopo_world", "etopo_world_fine"]
+PRODUCES = ["worldgrid.json", "worldgrid-180.json"]
 
 FREQUENCY = 60  # 36,002 cells, about 14,000 km² each (a hexagon about 125 km across)
+# The fine level, shown as you zoom in on any country (globe-t100 progressive detail): 324,002 cells, ~40 km across.
+# The browser builds only the icosahedron faces in view from it. Same schema, its own file, loaded on demand.
+FINE_FREQUENCY = 180
 
 # Mean land altitude (m) at which each level starts; a land cell next to water with a mean under COAST_MAX_M is 1.
 COAST_MAX_M = 200
@@ -61,12 +64,13 @@ def _lonlat(v):
 
 
 class _Nearest:
-    """Nearest grid cell to a lon/lat, by buckets of BUCKET degrees."""
+    """Nearest grid cell to a lon/lat, by buckets of BUCKET degrees (scaled to the grid: 2° at frequency 60)."""
 
     BUCKET = 2.0
 
     def __init__(self, grid: GeodesicGrid):
         self.grid = grid
+        self.BUCKET = 2.0 * 60 / grid.n
         self.buckets = defaultdict(list)
         for i, p in enumerate(grid.points):
             lon, lat = _lonlat(p)
@@ -93,8 +97,12 @@ class _Nearest:
 
 def build() -> None:
     src = load_interim("natural_earth_world")
-    dem = load_interim("etopo_world")
-    grid = GeodesicGrid(FREQUENCY)
+    write_web("worldgrid.json", _level(src, load_interim("etopo_world"), FREQUENCY, "etopo_world"))
+    write_web(f"worldgrid-{FINE_FREQUENCY}.json", _level(src, load_interim("etopo_world_fine"), FINE_FREQUENCY, "etopo_world_fine"))
+
+
+def _level(src: dict, dem: dict, freq: int, dem_id: str) -> dict:
+    grid = GeodesicGrid(freq)
 
     countries, shapes = [], []
     for c in src["countries"]:
@@ -155,17 +163,18 @@ def build() -> None:
         else:
             runs.append([1, v])
     hist = Counter(level)
-    print(f"    icosahedral N={FREQUENCY}: {grid.size} cells, {sum(1 for v in country if v >= 0)} land; "
+    print(f"    icosahedral N={freq}: {grid.size} cells, {sum(1 for v in country if v >= 0)} land; "
           f"levels {dict(sorted(hist.items()))}")
-    write_web("worldgrid.json", {
+    every = CHECK_EVERY * (freq // FREQUENCY or 1) ** 2
+    return {
         "version": 2,
         "vintage": f"Natural Earth 1:110m; {dem.get('vintage', 'ETOPO1')}",
-        "sources": ["natural_earth_world", "etopo_world"],
-        "grid": {"type": "icosahedral", "frequency": FREQUENCY, "cells": grid.size},
-        "check": [[i, *[round(v, 6) for v in grid.points[i]]] for i in sorted({11, 12, 13, 12 + 30 * (FREQUENCY - 1) - 1, *range(0, grid.size, CHECK_EVERY)})],
+        "sources": ["natural_earth_world", dem_id],
+        "grid": {"type": "icosahedral", "frequency": freq, "cells": grid.size},
+        "check": [[i, *[round(v, 6) for v in grid.points[i]]] for i in sorted({11, 12, 13, 12 + 30 * (freq - 1) - 1, *range(0, grid.size, every)})],
         "levels": LEVELS,
         "note": NOTE,
         "countries": [c["iso3"] for c in countries],
         "country_runs": runs,
         "level": "".join(str(v) for v in level),
-    })
+    }

@@ -67,17 +67,26 @@ class Geodesic(unittest.TestCase):
 class Build(unittest.TestCase):
     def setUp(self):
         out = {}
-        data = {"natural_earth_world": WORLD, "etopo_world": dem()}
-        with mock.patch.object(worldgrid, "FREQUENCY", 24), \
+        data = {"natural_earth_world": WORLD, "etopo_world": dem(), "etopo_world_fine": dem()}
+        with mock.patch.object(worldgrid, "FREQUENCY", 24), mock.patch.object(worldgrid, "FINE_FREQUENCY", 36), \
                 mock.patch.object(worldgrid, "load_interim", data.__getitem__), \
                 mock.patch.object(worldgrid, "write_web", lambda name, d: out.__setitem__(name, d)):
             worldgrid.build()
-        self.assertEqual(list(out), ["worldgrid.json"])  # nothing else (the U.S. grid in world.json) is touched
+        # the two levels and nothing else (the U.S. grid in world.json is not touched)
+        self.assertEqual(list(out), ["worldgrid.json", "worldgrid-36.json"])
+        self.fine = out["worldgrid-36.json"]
         self.out = out["worldgrid.json"]
         owner = []
         for run, k in self.out["country_runs"]:
             owner += [k] * run
         self.owner = owner
+
+    def test_fine_level(self):
+        size = 10 * 36 * 36 + 2
+        self.assertEqual(self.fine["grid"], {"type": "icosahedral", "frequency": 36, "cells": size})
+        self.assertEqual(len(self.fine["level"]), size)
+        self.assertEqual(self.fine["sources"], ["natural_earth_world", "etopo_world_fine"])
+        self.assertEqual(self.fine["countries"], self.out["countries"])
 
     def test_shape(self):
         size = 10 * 24 * 24 + 2

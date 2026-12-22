@@ -600,6 +600,13 @@ country and an altitude level. Built by `pipeline/build/worldgrid.py` from `natu
 }
 ```
 
+### worldgrid-180.json (loaded after worldgrid.json)
+
+The fine level of the same grid (frequency 180: 324,002 cells about 40 km across), with the same schema, from
+`etopo_world_fine` (ETOPO1 every 1/6°). 397 kB, 38 kB gzipped. The browser never builds the whole grid: it builds one
+icosahedron face at a time (`web/js/geo/geodesicFace.js`), as faces come into view, and fades the fine level in over
+the coarse one as you zoom in on any country. Optional: without it the coarse level shows at every zoom.
+
 Cell order is canonical (`pipeline/core/geodesic.py`, mirrored by `web/js/geo/geodesic.js`): the 12 icosahedron
 corners, then each edge's inner points, then each face's inner points. So the file carries no geometry: the browser
 rebuilds the grid from N. Every country has at least one cell.
