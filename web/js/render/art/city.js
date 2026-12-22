@@ -1511,6 +1511,7 @@ export function clearCitySprites() {
     c.px = 0;
   }
   lastSprite.clear();
+  baseSprites.clear();
   suburbPlans.clear();
 }
 
@@ -1519,7 +1520,24 @@ const lastSprite = new Map(); // tile (city and look, at any size) → {cache, k
 function draftSprite(tile, k) {
   const last = lastSprite.get(tile);
   const sp = last?.cache.map.get(last.key);
-  return sp && draftFits(sp.k, k) ? sp : null;
+  if (sp && draftFits(sp.k, k)) return sp;
+  const base = baseSprites.get(tile);
+  return base && draftFits(base.k, k) ? base : null;
+}
+// One small sprite of every city, painted ahead (paintBaseSprite) and never evicted, so that a draft zooming out finds
+// one for the cities that come into view. ~3200 device px each: all of the U.S. is ~2 MPx.
+const BASE_K = 1; // device px per km
+const baseSprites = new Map(); // tile → {cv, k}
+const tileKey = (city, seed, col, capital, R) => `${seed}|${cityClass(city.population).id}|${col.join(",")}|${capital ? 1 : 0}|${R}`;
+export function paintBaseSprite(city, R, { stateColor, seed }) {
+  const capital = isCapital(city), tile = tileKey(city, seed, stateColor, capital, R);
+  if (baseSprites.has(tile)) return;
+  const [wd, ht] = spriteSize(BASE_K, R);
+  const cv = newCanvas(wd, ht), g = cv.getContext("2d");
+  g.setTransform(BASE_K, 0, 0, BASE_K, SX * R * BASE_K, SY0 * R * BASE_K);
+  const Rpx = bucket(R * BASE_K, 4), lod = lodFor(Rpx);
+  paintTile(g, city, R, Rpx, BASE_K, lod === "close" ? 2 : lod === "near" ? 1 : 0, stateColor, seed, capital);
+  baseSprites.set(tile, { cv: freeze(cv), k: BASE_K });
 }
 
 const spriteSize = (k, R) => [Math.ceil(2 * SX * R * k), Math.ceil((SY0 + SY1) * R * k)];
@@ -1591,7 +1609,7 @@ export function drawCityTile(ctx, city, x, y, R, opts = {}) {
     const key = `${seed}|${cityClass(city.population).id}|${col.join(",")}|${capital ? 1 : 0}|${RpxB.toFixed(3)}|${detail}|${kS.toFixed(4)}|${R}`;
     const paint = (g, k) => paintTile(g, city, R, RpxB, k, detail, col, seed, capital);
     const cache = isBig ? bigSpriteCache : spriteCache;
-    const tile = `${seed}|${cityClass(city.population).id}|${col.join(",")}|${capital ? 1 : 0}|${R}`;
+    const tile = tileKey(city, seed, col, capital, R);
     sp = cache.map.has(key) ? null : draftSprite(tile, kS);
     if (!sp) {
       sp = getSprite(cache, key, kS, R, paint, isBig ? BIG_KEEP_MS : 0);
