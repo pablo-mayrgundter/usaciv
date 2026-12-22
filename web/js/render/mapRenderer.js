@@ -1,7 +1,7 @@
 // The main thread's side of the map renderer worker (mapWorker.js): one render in flight at a time, and of the ones
 // asked for meanwhile only the latest is kept, so a moving camera never queues up stale work.
 //
-//   createMapRenderer({base, files, onResult, onFail}) → renderer | null (no workers / OffscreenCanvas here)
+//   createMapRenderer({base, files, raster, onResult, onFail}) → renderer | null (no workers / OffscreenCanvas here)
 //     renderer.ready                 true once the worker has its world
 //     renderer.request(req)          req: {key, vp, W, H, lens, lensKey, band, showResources, resourceFilter,
 //                                    selectedCityId, layers: [{id, z, module}], args}; replaces any queued one
@@ -9,7 +9,7 @@
 //     renderer.setMask(rings)        the U.S. outline the renders with req.mask are masked to (insetMask.js)
 //     renderer.warm(jobs, req)       paint sprites for these views in the worker, after any render
 //   onResult({req, bitmap, hits, ms, timings, masked}); onFail(error, req?) once the worker can't render (the caller renders itself)
-export function createMapRenderer({ base, files, onResult, onFail }) {
+export function createMapRenderer({ base, files, raster = "cpu", onResult, onFail }) {
   if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") return null;
   let worker;
   try {
@@ -60,7 +60,7 @@ export function createMapRenderer({ base, files, onResult, onFail }) {
     }
   };
   worker.onerror = (e) => fail(e.message || "map worker failed to load");
-  worker.postMessage({ type: "init", base, files });
+  worker.postMessage({ type: "init", base, files, raster });
   r.request = (req) => {
     if (dead) return;
     next = req;

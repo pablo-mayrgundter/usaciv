@@ -108,7 +108,7 @@ async function main() {
     draped: !!cam.proj,
     lens: state.lens?.id ?? null,
     selected: { country: worldLayer?.selected ?? null, state: state.selectedState, city: state.selectedCity?.id ?? null },
-    cache: cache.vp ? { w: cache.img.width, h: cache.img.height, mpx: Number((cache.img.width * cache.img.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off" } : null,
+    cache: cache.vp ? { w: cache.img.width, h: cache.img.height, mpx: Number((cache.img.width * cache.img.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off", raster: /[?&]mapraster=gpu\b/.test(location.search) ? "gpu" : "cpu" } : null,
     canvas: { w: canvas.width, h: canvas.height },
     overlays: overlays.length,
     world: worldLayer?.stats?.() ?? null,
@@ -243,6 +243,8 @@ async function main() {
   let mapWorker = /[?&]mapworker=0\b/.test(location.search) ? null : createMapRenderer({
     base: new URL("data/", location.href).href,
     files: { world: "world", cities: "cities", resources: "resources" },
+    // its canvas in software (default) or on the GPU (?mapraster=gpu), which then shares the GPU with the page's frames
+    raster: /[?&]mapraster=gpu\b/.test(location.search) ? "gpu" : "cpu",
     onResult: applyStatic,
     onFail(error) {
       console.warn("map worker: rendering on the main thread from now on", error);
@@ -472,7 +474,8 @@ async function main() {
     const hexA = blendNow.hex;
     const draped = !!cam.proj;
     if (worldLayer) {
-      worldLayer.draw(ctx, cam, blendNow);
+      // with the WebGL canvas the banners sit in it, under this canvas: the country names go on after them, clear of them
+      worldLayer.draw(ctx, cam, blendNow, { labels: !gc });
       // the globe's own pan keeps the centre off the poles; a box in map km would stop it near the 84°E cut
       cam.bounds = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity };
     }
@@ -497,7 +500,16 @@ async function main() {
       ctx.drawImage(cache.img, dx, dy, vp.cssW * k, vp.cssH * k);
       ctx.restore();
     }
+    const countryLabels = (avoid) => {
+      if (!gc || !worldLayer) return;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
+      worldLayer.drawLabels(ctx, cam, blendNow, avoid);
+      ctx.restore();
+    };
     if (hexA <= 0.02) {
+      countryLabels(null);
       hits = [];
       if (profiler.begin("minimap")) minimap.draw();
       profiler.end("minimap");
@@ -517,9 +529,21 @@ async function main() {
     // Plates of cities beside an open dock stay clear of it (desktop docks only; phones use a bottom sheet).
     const d = isMobile() ? null : dockState();
     state.bannerBounds = d && d.open ? { x0: d.l, x1: cam.w - d.r } : null;
-    if (profiler.begin("banners")) hits = drawBanners(ctx, cam, w, state, nation.yields, nation);
-    else hits = [];
+    if (profiler.begin("banners")) {
+      // into the globe's WebGL canvas when it has one (one batched draw), else blitted here
+      const sprites = globeEl && worldLayer?.drawSprites ? [] : null;
+      hits = drawBanners(ctx, cam, w, state, nation.yields, nation,
+        sprites ? { blit: (img, x, y, bw, bh, alpha) => sprites.push({ img, x, y, w: bw, h: bh, alpha }) } : {});
+      if (sprites && !worldLayer.drawSprites(sprites, cam, dpr)) {
+        for (const sp of sprites) {
+          ctx.globalAlpha = sp.alpha;
+          ctx.drawImage(sp.img, sp.x, sp.y, sp.w, sp.h);
+        }
+        ctx.globalAlpha = 1;
+      }
+    } else hits = [];
     profiler.end("banners");
+    countryLabels(hits);
     if (overlays.length) drawOverlays(ctx, cam, draped ? overlays.filter((o) => o.space === "screen") : overlays, app, { dpr, zMin: 100 });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;

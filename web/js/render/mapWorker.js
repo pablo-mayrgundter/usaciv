@@ -3,7 +3,9 @@
 // sprite caches, and the registered static layers that can run here (their `worker` module; ext/layers/worker.js).
 // mapRenderer.js is the main thread's side.
 //
-// in:  {type: "init", base, files: {world, cities, resources}}         base: the data folder's URL
+// in:  {type: "init", base, files: {world, cities, resources}, raster}   base: the data folder's URL; raster "cpu":
+//                                     a software canvas (its raster runs here, not in the GPU process that draws the
+//                                     page's frames), "gpu": an accelerated one
 //      {type: "render", id, vp, W, H, lens?, lensKey, band, showResources, resourceFilter, selectedCityId,
 //       layers: [{id, z, module}], args: {module: args}}               lens: sent when lensKey changes
 //      {type: "mask", rings}                                          the U.S. outline (insetMask.js), for renders with mask
@@ -19,7 +21,7 @@ import { insetPath, applyInsetMask } from "./insetMask.js";
 let w = null, itemIndex = null, citiesById = null, base = "";
 let lensKey = null, lens = null, bandKey = "";
 const modules = new Map(); // module URL → Promise<{layers: Map(id → layer), set(args)}>
-let canvas = null, ctx = null;
+let canvas = null, ctx = null, raster = "cpu";
 let warmCanvas = null, warmCtx = null;
 let chain = Promise.resolve();
 let maskPath = null;
@@ -48,6 +50,7 @@ async function loadData(name) {
 
 async function init(m) {
   base = m.base;
+  raster = m.raster || raster;
   const [world, cities, resources] = await Promise.all([m.files.world, m.files.cities, m.files.resources].map((n) => (n ? loadData(n) : null)));
   if (!world || !cities) throw new Error("world or cities did not load");
   w = prepareWorld(world, cities, { resources });
@@ -99,7 +102,7 @@ async function render(m) {
   const layers = await layersFor(m);
   if (!canvas) {
     canvas = new OffscreenCanvas(m.W, m.H);
-    ctx = canvas.getContext("2d");
+    ctx = canvas.getContext("2d", { willReadFrequently: raster === "cpu" }); // the hint keeps a canvas in software
   }
   if (canvas.width !== m.W || canvas.height !== m.H) {
     canvas.width = m.W;
