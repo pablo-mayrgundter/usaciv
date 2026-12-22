@@ -23,6 +23,8 @@ import { resourceFilterSig, layerActive, layerError, Z as LAYER_Z } from "./rend
 import { installExtensions } from "./ext/index.js";
 import { initShare } from "./app/share.js";
 import { initHelp } from "./app/help.js";
+import { perf as profiler } from "./perf/perf.js";
+import { createMapRenderer } from "./render/mapRenderer.js";
 
 const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 
@@ -63,6 +65,8 @@ async function main() {
   // The world beyond the U.S. map (render/worldLayer.js), once countries.json has loaded; blendNow is this frame's
   // world ↔ U.S. blend ({t: 0 world … 1 U.S., hex: hex map opacity}).
   let worldLayer = null;
+  let globeEl = null; // the world layer's WebGL canvas, when it draws straight to the page
+  let dragging = false; // a pointer drag is moving the view
   let countryPanel = null; // ui/countryPanel.js, once the world has loaded
   let blendNow = { t: 1, hex: 1 };
   const state = {
@@ -98,6 +102,23 @@ async function main() {
   let lastCamSig = "";
   let lastUrlCamSig = "";
   const perf = { static: [], frame: [], warm: [] }; // ms per static render / frame / idle warm-up strip
+  // The profiler (perf/perf.js): `?perf=1`, or the backtick key. What the view is goes in its snapshot.
+  const profilerInfo = () => ({
+    cam: { x: Math.round(cam.x), y: Math.round(cam.y), scale: cam.scale, w: cam.w, h: cam.h, dpr, fitScale: cam.fitScale },
+    blend: blendNow ? { hex: blendNow.hex, tilt: blendNow.tilt, g: blendNow.g } : null,
+    draped: !!cam.proj,
+    lens: state.lens?.id ?? null,
+    selected: { country: worldLayer?.selected ?? null, state: state.selectedState, city: state.selectedCity?.id ?? null },
+    cache: cache.vp ? { w: cache.img.width, h: cache.img.height, mpx: Number((cache.img.width * cache.img.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off", raster: /[?&]mapraster=cpu\b/.test(location.search) ? "cpu" : "gpu" } : null,
+    canvas: { w: canvas.width, h: canvas.height },
+    overlays: overlays.length,
+    world: worldLayer?.stats?.() ?? null,
+    appStats: app.stats?.(),
+  });
+  profiler.setInfo(profilerInfo);
+  profiler.addContext("map 2D", ctx);
+  profiler.onChange = () => { cache.key = null; requestDraw(); };
+  profiler.install({ info: profilerInfo });
 
   const minimap = new Minimap(document.getElementById("minimap"), w, cam, (x, y) => {
     userMoved = true;
@@ -113,6 +134,12 @@ async function main() {
   // plus a margin. Panning blits it; zooming blits it scaled and re-renders once the camera settles.
   const cache = { cv: document.createElement("canvas"), key: null, vp: null, hits: { resources: [] }, version: 0 };
   const cctx = cache.cv.getContext("2d");
+  // What is drawn: the cache canvas, or the map worker's ImageBitmap as it came (closed once replaced).
+  cache.img = cache.cv;
+  function setCacheImage(img) {
+    if (cache.img !== img && cache.img !== cache.cv) cache.img.close();
+    cache.img = img;
+  }
   // Each registered layer's id, visibility and own sig() are part of the key, so toggling or restyling a layer
   // re-renders the cache (and nothing else does).
   const layersSig = () => staticLayers.map((l) => {
@@ -138,39 +165,158 @@ async function main() {
     return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null;
   }
 
-  // Hover, selection, highlight and world-space overlays, drawn in map km into a canvas like the cache's, to be
-  // draped on the globe with it (redrawn only when what it shows changes).
-  const ov = { cv: document.createElement("canvas"), version: 0, sig: "", on: false };
+  // Hover, selection, highlight and world-space overlays, drawn in map km into canvases to be draped on the globe
+  // with the U.S. map, each redrawn (and re-uploaded) only when what it shows changes. Two layers: the selected
+  // state, the highlight and world-space overlays cover the cache's box; the hover and the selected city cover only
+  // their own cells' box, so moving the mouse re-uploads a few KB, not a canvas the size of the map.
+  const ov = { cv: document.createElement("canvas"), version: 0, sig: "" };
+  const hov = { cv: document.createElement("canvas"), version: 0, sig: "", box: null };
   let highlightRev = 0;
-  function overlayLayer(vp, alpha) {
-    const worldOv = overlays.filter((o) => o.space !== "screen" && !o.hidden);
-    const any = state.hoverCell >= 0 || state.selectedCity || state.selectedState != null || state.highlight || worldOv.length;
-    if (!any) return null;
-    const sig = `${vp.x0},${vp.y0},${vp.x1},${vp.y1},${vp.s},${vp.dpr}|${state.hoverCell}|${state.selectedCity?.id}|${state.selectedState}|${highlightRev}`;
-    if (sig !== ov.sig || worldOv.length || selectionAnimates()) {
-      ov.sig = sig;
-      const W = Math.round(vp.cssW * vp.dpr), H = Math.round(vp.cssH * vp.dpr);
-      if (ov.cv.width !== W || ov.cv.height !== H) { ov.cv.width = W; ov.cv.height = H; }
-      const o = ov.cv.getContext("2d");
-      o.setTransform(1, 0, 0, 1, 0, 0);
-      o.clearRect(0, 0, W, H);
-      const k = vp.dpr * vp.s;
-      o.setTransform(k, 0, 0, k, -vp.x0 * k, -vp.y0 * k);
-      // a flat camera over the canvas, for the drawing code that takes one
-      const flat = Object.assign(new Camera(cam.worldW, cam.worldH), { scale: vp.s, w: vp.cssW, h: vp.cssH, x: (vp.x0 + vp.x1) / 2, y: (vp.y0 + vp.y1) / 2 });
-      drawOverlay(o, flat, w, state);
-      if (state.highlight) drawHighlight(o, flat, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
-      if (worldOv.length) drawOverlays(o, flat, worldOv, app, { dpr: vp.dpr });
-      ov.version++;
-    }
-    return { canvas: ov.cv, version: `o${ov.version}`, box: vp, alpha };
+  // paint into a canvas covering box (map km, at vp's scale and dpr); draw(ctx2d, flatCamera)
+  function paintOverlay(target, box, vp, draw) {
+    const W = Math.max(1, Math.round((box.x1 - box.x0) * vp.s * vp.dpr)), H = Math.max(1, Math.round((box.y1 - box.y0) * vp.s * vp.dpr));
+    if (target.width !== W || target.height !== H) { target.width = W; target.height = H; }
+    const o = target.getContext("2d");
+    o.setTransform(1, 0, 0, 1, 0, 0);
+    o.clearRect(0, 0, W, H);
+    const k = vp.dpr * vp.s;
+    o.setTransform(k, 0, 0, k, -box.x0 * k, -box.y0 * k);
+    // a flat camera over the canvas, for the drawing code that takes one
+    const cssW = W / vp.dpr, cssH = H / vp.dpr;
+    const flat = Object.assign(new Camera(cam.worldW, cam.worldH), { scale: vp.s, w: cssW, h: cssH, x: box.x0 + cssW / vp.s / 2, y: box.y0 + cssH / vp.s / 2 });
+    draw(o, flat);
+    profiler.count("overlay re-paints");
+    profiler.count("overlay re-paint MPx", (W * H) / 1e6);
+  }
+  function overlayLayers(vp, alpha) {
+    if (!profiler.runs("overlays")) return [];
+    profiler.begin("drape.overlays");
+    const out = [];
+    // world-space overlays, less those that say they draw nothing (sig() null); without a sig(), every frame changes
+    let changing = false;
+    const worldOv = overlays.filter((o) => {
+      if (o.space === "screen" || o.hidden) return false;
+      if (typeof o.sig !== "function") return (changing = true);
+      return o.sig() != null;
+    });
+    if (state.selectedState != null || state.highlight || worldOv.length) {
+      const ovSig = worldOv.map((o) => (typeof o.sig === "function" ? `${o.id}:${o.sig()}` : o.id)).join(";");
+      const sig = `${vp.x0},${vp.y0},${vp.x1},${vp.y1},${vp.s},${vp.dpr}|${state.selectedState}|${highlightRev}|${ovSig}`;
+      if (sig !== ov.sig || changing || selectionAnimates()) {
+        ov.sig = sig;
+        paintOverlay(ov.cv, vp, vp, (o, flat) => {
+          drawOverlay(o, flat, w, { ...state, hoverCell: -1, selectedCity: null });
+          if (state.highlight) drawHighlight(o, flat, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
+          if (worldOv.length) drawOverlays(o, flat, worldOv, app, { dpr: vp.dpr });
+        });
+        ov.version++;
+      }
+      out.push({ canvas: ov.cv, version: `o${ov.version}`, box: vp, alpha });
+    } else out.push(null);
+    const cells = [state.hoverCell, state.selectedCity?.cell].filter((i) => i != null && i >= 0);
+    if (cells.length) {
+      const sig = `${vp.s},${vp.dpr}|${cells.join(",")}`;
+      if (sig !== hov.sig) {
+        hov.sig = sig;
+        const g = w.grid, pad = g.R * 1.3 + 8 / vp.s;
+        const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+        for (const i of cells) {
+          const x = g.cx(i), y = g.cy(i);
+          b.x0 = Math.min(b.x0, x - pad); b.y0 = Math.min(b.y0, y - pad);
+          b.x1 = Math.max(b.x1, x + pad); b.y1 = Math.max(b.y1, y + pad);
+        }
+        hov.box = b;
+        paintOverlay(hov.cv, b, vp, (o, flat) => drawOverlay(o, flat, w, { ...state, selectedState: null, highlight: null }, 0));
+        hov.version++;
+      }
+      // a few cells: a coarse mesh is enough
+      out.push({ canvas: hov.cv, version: `h${hov.version}`, box: hov.box, alpha, n: 6 });
+    } else out.push(null);
+    profiler.end("drape.overlays");
+    return out;
   }
 
   // lead: [-1|0|1, -1|0|1], the direction a pan ran off the cache; the new cache reaches further that way (and less
   // the other way, same size), so a steady pan re-renders less often.
-  function renderStatic(lead = null) {
+  // The U.S. map is rendered in a worker (render/mapWorker.js) when it can be: every visible registered layer must
+  // say how to rebuild itself there (its `worker` spec, as ext/layers does). Until a render arrives the old cache
+  // stays up, blitted scaled; the first render, and any the worker can't do, run here. ?mapworker=0 turns it off.
+  let mapWorker = /[?&]mapworker=0\b/.test(location.search) ? null : createMapRenderer({
+    base: new URL("data/", location.href).href,
+    files: { world: "world", cities: "cities", resources: "resources" },
+    // its canvas on the GPU (default), or in software (?mapraster=cpu: off the GPU that draws the frames, but on a Mac
+    // ~3 s a render)
+    raster: /[?&]mapraster=cpu\b/.test(location.search) ? "cpu" : "gpu",
+    strips: Number(/[?&]mapstrips=(\d+)/.exec(location.search)?.[1]) || 0, // ?mapstrips=1: each map in one piece, to compare
+    onResult: applyStatic,
+    onFail(error) {
+      console.warn("map worker: rendering on the main thread from now on", error);
+      mapWorker = null;
+      cache.key = null;
+      requestDraw();
+    },
+  });
+  // A lens as the worker gets it: an id per lens object (an extension may hand over its own), and only its data.
+  const lensKeys = new WeakMap();
+  const lensKeyOf = (lens) => {
+    if (!lens) return "";
+    if (!lensKeys.has(lens)) lensKeys.set(lens, `${lensKeys.n = (lensKeys.n || 0) + 1}:${lens.id ?? ""}`);
+    return lensKeys.get(lens);
+  };
+  const lensData = (lens) => lens && Object.fromEntries(Object.entries(lens).filter(([, v]) => typeof v !== "function"));
+  function workerLayers(s) {
+    const out = [], args = {};
+    for (const l of staticLayers) {
+      if (!layerActive(l, w.grid.R * s)) continue;
+      if (!l.worker?.module) return null; // a layer only the main thread can draw
+      out.push({ id: l.id, z: l.z ?? 0, module: l.worker.module });
+      if (!(l.worker.module in args)) args[l.worker.module] = l.worker.args?.() ?? {};
+    }
+    return { layers: out, args };
+  }
+  function applyStatic({ req, bitmap, hits: placed, ms, timings, masked }) {
+    if (timings) for (const [k, v] of Object.entries(timings)) profiler.task(`U.S. map: ${k}`, v);
+    const t0 = performance.now();
+    const { vp } = req;
+    if (masked || !worldLayer) {
+      // as it is: the drape uploads the bitmap straight to its texture, the flat view blits it
+      setCacheImage(bitmap);
+    } else {
+      // this worker couldn't mask it (no 2D filters there): mask it here
+      if (cache.cv.width !== req.W || cache.cv.height !== req.H) {
+        cache.cv.width = req.W;
+        cache.cv.height = req.H;
+      }
+      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.globalCompositeOperation = "copy";
+      cctx.drawImage(bitmap, 0, 0);
+      cctx.globalCompositeOperation = "source-over";
+      bitmap.close();
+      worldLayer.maskInset(cctx, vp);
+      setCacheImage(cache.cv);
+    }
+    const items = resources?.items || [];
+    cache.hits = { resources: placed.filter((p) => items[p.item]).map((p) => ({ ...p, item: items[p.item] })) };
+    cache.vp = vp;
+    cache.key = req.key;
+    cache.version++;
+    record(perf.static, ms);
+    profiler.count("U.S. map re-renders");
+    profiler.count("U.S. map cache MPx", (req.W * req.H) / 1e6);
+    profiler.task("U.S. map render (worker)", ms);
+    profiler.task("U.S. map apply", performance.now() - t0);
+    requestDraw();
+    if (!cam.moving && !gestureZoom && vp.dpr === dpr) scheduleWarm(); // (a low-resolution one: the full one is still to come)
+  }
+
+  // While the camera moves, the worker renders the map at 1 device px per css px: a quarter of the raster at dpr 2,
+  // which the worker's GPU canvas otherwise does in the GPU process that draws the frames (a render took ~40 ms of it,
+  // a hitch mid-pan). Once the camera settles it renders at full resolution.
+  function renderStatic(lead = null, moving = false) {
     const t0 = performance.now();
     const s = cam.scale;
+    const viaWorker = !!(mapWorker && cache.vp);
+    const rdpr = viaWorker && moving && dpr > 1 ? 1 : dpr;
     const v = mapView() || cam.view();
     const m = CACHE_MARGIN / s;
     const ox = lead ? lead[0] * PAN_LEAD * m : 0, oy = lead ? lead[1] * PAN_LEAD * m : 0;
@@ -179,23 +325,42 @@ async function main() {
     const lim = { x0: -m, y0: -m, x1: cam.worldW + m, y1: cam.worldH + m };
     const x0 = Math.max(lim.x0, Math.min(v.x0 - m + ox, lim.x1)), y0 = Math.max(lim.y0, Math.min(v.y0 - m + oy, lim.y1));
     const x1 = Math.max(x0 + m, Math.min(v.x1 + m + ox, lim.x1)), y1 = Math.max(y0 + m, Math.min(v.y1 + m + oy, lim.y1));
-    const W = Math.ceil((x1 - x0) * s * dpr), H = Math.ceil((y1 - y0) * s * dpr);
-    const vp = { x0, y0, x1: x0 + W / (s * dpr), y1: y0 + H / (s * dpr), s, dpr, cssW: W / dpr, cssH: H / dpr };
+    const W = Math.ceil((x1 - x0) * s * rdpr), H = Math.ceil((y1 - y0) * s * rdpr);
+    const vp = { x0, y0, x1: x0 + W / (s * rdpr), y1: y0 + H / (s * rdpr), s, dpr: rdpr, cssW: W / rdpr, cssH: H / rdpr };
+    const wl = viaWorker ? workerLayers(s) : null; // queued until the worker has loaded
+    if (wl) {
+      const key = cacheKey();
+      // already asked for: a render at this zoom, with this key, that covers the view
+      const p = mapWorker.pending();
+      if (p && p.key === key && p.vp.s === s && p.vp.dpr === rdpr && v.x0 >= p.vp.x0 && v.y0 >= p.vp.y0 && v.x1 <= p.vp.x1 && v.y1 <= p.vp.y1) return false;
+      mapWorker.request({
+        key, vp, W, H, lens: lensData(state.lens), lensKey: lensKeyOf(state.lens), band: state.band, showResources: state.showResources,
+        resourceFilter: state.resourceFilter, selectedCityId: state.selectedCity?.id ?? null, mask: !!worldLayer, draft: rdpr < dpr, ...wl,
+      });
+      return false;
+    }
     if (cache.cv.width !== W || cache.cv.height !== H) {
       cache.cv.width = W;
       cache.cv.height = H;
     }
     const hitsOut = {};
+    const timings = {};
     drawStatic(cctx, vp, w, {
-      lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter, selectedCity: state.selectedCity, hits: hitsOut,
+      timings, lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter, selectedCity: state.selectedCity, hits: hitsOut,
       layers: staticLayers, app,
     });
     if (worldLayer) worldLayer.maskInset(cctx, vp); // the world layer shows around the U.S., not the map's own
+    setCacheImage(cache.cv);
     cache.hits = { resources: hitsOut.resources || [] };
     cache.vp = vp;
     cache.key = cacheKey();
     cache.version++;
     record(perf.static, performance.now() - t0);
+    profiler.count("U.S. map re-renders");
+    profiler.count("U.S. map cache MPx", (W * H) / 1e6);
+    profiler.task("U.S. map re-render", performance.now() - t0);
+    for (const [k, ms] of Object.entries(timings)) profiler.task(`U.S. map: ${k}`, ms);
+    return true;
   }
 
   // --- sprite warm-up ----------------------------------------------------------------------------------------
@@ -203,7 +368,7 @@ async function main() {
   // view settles, idle time paints them for the next zoom step in and out, a strip at a time, so a wheel notch or a
   // +/- key lands on warm caches. Any camera move, lens or toggle change abandons the remaining work.
   const WARM_STEPS = [1.25, 0.8]; // ~one wheel notch (e^±0.22) and one sprite bucket (2^±0.25) in, then out
-  const WARM_STRIPS = 6;
+  const WARM_STRIPS = 12; // strips per zoom step: each is one idle slot, kept short so it never stalls input
   const warm = { cv: null, ctx: null, handle: 0, jobs: [], sig: "" };
   const idle = typeof requestIdleCallback === "function"
     ? (fn) => requestIdleCallback(fn, { timeout: 2000 })
@@ -211,7 +376,7 @@ async function main() {
   const cancelIdle = typeof cancelIdleCallback === "function" ? cancelIdleCallback : clearTimeout;
   const warmSig = () => `${cam.x},${cam.y},${cam.scale}|${cacheKey()}`;
   function scheduleWarm() {
-    if (typeof mapRender.warmSprites !== "function") return;
+    if (typeof mapRender.warmSprites !== "function" || !profiler.runs("warm")) return;
     if (warm.handle) cancelIdle(warm.handle);
     warm.handle = 0;
     warm.jobs = [];
@@ -227,7 +392,15 @@ async function main() {
         warm.jobs.push({ x0: cx - hw, x1: cx + hw, y0: y0 + k * sh, y1: y0 + (k + 1) * sh, s, dpr });
       }
     }
-    if (warm.jobs.length) warm.handle = idle(runWarm);
+    if (!warm.jobs.length) return;
+    const wl = mapWorker?.ready ? workerLayers(cam.scale) : null;
+    if (wl) {
+      // the worker renders, so its own sprite caches are the ones to warm
+      mapWorker.warm(warm.jobs, { lensKey: lensKeyOf(state.lens), selectedCityId: state.selectedCity?.id ?? null, ...wl });
+      warm.jobs = [];
+      return;
+    }
+    warm.handle = idle(runWarm);
   }
   function runWarm(deadline) {
     warm.handle = 0;
@@ -243,6 +416,7 @@ async function main() {
         const t0 = performance.now();
         mapRender.warmSprites(warm.ctx, vp, w, { lens: state.lens, selectedCity: state.selectedCity, layers: staticLayers, app });
         record(perf.warm, performance.now() - t0);
+        profiler.task("sprite warm-up strip (idle)", performance.now() - t0);
       } catch (err) {
         console.warn("sprite warm-up failed", err);
         warm.jobs = [];
@@ -256,44 +430,90 @@ async function main() {
     if (list.length > 60) list.shift();
   }
 
+  // The camera comes to rest for a moment between two wheel notches or trackpad flicks. A full map started there is
+  // out of date by the next one, and its raster holds up the frames, so the view counts as moving until it has been
+  // still this long.
+  const SETTLE_MS = 160;
+  const still = { x: NaN, y: NaN, s: NaN, since: -Infinity, timer: 0 };
+  const settled = () => performance.now() - still.since >= SETTLE_MS;
+  function trackStill(now) {
+    if (cam.x === still.x && cam.y === still.y && cam.scale === still.s) return;
+    if (!Number.isNaN(still.x)) still.since = now; // (the first view was never moving)
+    still.x = cam.x;
+    still.y = cam.y;
+    still.s = cam.scale;
+  }
+
   function draw(moving) {
     const t0 = performance.now();
+    trackStill(t0);
+    profiler.begin("blend");
     blendNow = worldLayer ? worldLayer.blend(cam) : { t: 1, hex: 1 };
     const v = mapView();
+    profiler.end("blend");
     const c = cache.vp;
     const sameKey = c && cache.key === cacheKey();
     const covers = sameKey && v && v.x0 >= c.x0 && v.y0 >= c.y0 && v.x1 <= c.x1 && v.y1 <= c.y1;
     const ratio = c ? cam.scale / c.s : 1;
     // Re-render when the cache misses the view, when the zoom has settled, or when a zoom-in gets too blurry.
     // A pinch counts as moving: the scale changes every pointer event, and re-rendering each one would stall.
-    const settling = moving || gestureZoom;
+    const settling = moving || gestureZoom || !settled();
+    if (settling && !moving && !gestureZoom && !still.timer) {
+      still.timer = setTimeout(() => { still.timer = 0; requestDraw(); }, SETTLE_MS); // look again once it may have settled
+    }
     // Out on the globe the U.S. map is hidden (too far out, or out of view): don't re-render it until it shows again.
     const hidden = c && (blendNow.hex <= 0.02 || !v);
-    if (!hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2)) {
+    // dragging, too, counts for the resolution (a low one while the view moves, full once it stops)
+    const interacting = settling || dragging;
+    const want = !hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || (!interacting && c.dpr < dpr) || ratio > 2);
+    if (want && (!c || profiler.runs("static"))) {
+      profiler.begin("static");
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && v && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
-      renderStatic(pan);
-      if (!settling) scheduleWarm();
+      const rendered = renderStatic(pan, interacting); // false: asked of the worker, which warms up after it
+      profiler.end("static");
+      if (rendered && !settling) scheduleWarm();
     }
 
     const vp = cache.vp;
     const k = cam.scale / vp.s;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = OCEAN_BG;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // With the globe's own WebGL canvas under this one (render/globeGL.js), this one is transparent but for what is on
+    // top: labels, banners, overlays.
+    const gc = worldLayer?.glCanvas?.() || null;
+    if (gc !== globeEl) {
+      globeEl?.remove();
+      if (gc) {
+        gc.id = "globe";
+        gc.setAttribute("aria-hidden", "true");
+        canvas.before(gc);
+      }
+      globeEl = gc;
+    }
+    if (gc) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.fillStyle = OCEAN_BG;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
     const hexA = blendNow.hex;
     const draped = !!cam.proj;
     if (worldLayer) {
-      worldLayer.draw(ctx, cam, blendNow);
+      // with the WebGL canvas the banners sit in it, under this canvas: the country names go on after them, clear of them
+      worldLayer.draw(ctx, cam, blendNow, { labels: !gc });
       // the globe's own pan keeps the centre off the poles; a box in map km would stop it near the 84°E cut
       cam.bounds = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity };
     }
     if (draped) {
       // the U.S. map and its overlays, draped on the globe
-      if (hexA > 0.02 && v) worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.cv, version: cache.version, box: vp, alpha: hexA }, overlayLayer(vp, hexA)]);
+      if (hexA > 0.02 && v && profiler.begin("drape")) {
+        const ovl = overlayLayers(vp, hexA);
+        worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.img, version: cache.version, box: vp, alpha: hexA }, ...ovl]);
+      }
+      profiler.end("drape");
     } else if (hexA > 0) {
       const [dx, dy] = cam.toScreen(vp.x0, vp.y0);
       ctx.save();
@@ -305,12 +525,22 @@ async function main() {
         ctx.clip();
       }
       ctx.globalAlpha = hexA;
-      ctx.drawImage(cache.cv, dx, dy, vp.cssW * k, vp.cssH * k);
+      ctx.drawImage(cache.img, dx, dy, vp.cssW * k, vp.cssH * k);
       ctx.restore();
     }
+    const countryLabels = (avoid) => {
+      if (!gc || !worldLayer) return;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
+      worldLayer.drawLabels(ctx, cam, blendNow, avoid);
+      ctx.restore();
+    };
     if (hexA <= 0.02) {
+      countryLabels(null);
       hits = [];
-      minimap.draw();
+      if (profiler.begin("minimap")) minimap.draw();
+      profiler.end("minimap");
       record(perf.frame, performance.now() - t0);
       return;
     }
@@ -327,17 +557,33 @@ async function main() {
     // Plates of cities beside an open dock stay clear of it (desktop docks only; phones use a bottom sheet).
     const d = isMobile() ? null : dockState();
     state.bannerBounds = d && d.open ? { x0: d.l, x1: cam.w - d.r } : null;
-    hits = drawBanners(ctx, cam, w, state, nation.yields, nation);
+    if (profiler.begin("banners")) {
+      // into the globe's WebGL canvas when it has one (one batched draw), else blitted here
+      const sprites = globeEl && worldLayer?.drawSprites ? [] : null;
+      hits = drawBanners(ctx, cam, w, state, nation.yields, nation,
+        sprites ? { blit: (img, x, y, bw, bh, alpha) => sprites.push({ img, x, y, w: bw, h: bh, alpha }) } : {});
+      if (sprites && !worldLayer.drawSprites(sprites, cam, dpr)) {
+        for (const sp of sprites) {
+          ctx.globalAlpha = sp.alpha;
+          ctx.drawImage(sp.img, sp.x, sp.y, sp.w, sp.h);
+        }
+        ctx.globalAlpha = 1;
+      }
+    } else hits = [];
+    profiler.end("banners");
+    countryLabels(hits);
     if (overlays.length) drawOverlays(ctx, cam, draped ? overlays.filter((o) => o.space === "screen") : overlays, app, { dpr, zMin: 100 });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
-    minimap.draw();
+    if (profiler.begin("minimap")) minimap.draw();
+    profiler.end("minimap");
     record(perf.frame, performance.now() - t0);
   }
 
   function frame(now) {
     queued = false;
     const dt = lastFrame ? (now - lastFrame) / 1000 : 1 / 60;
+    profiler.frameBegin();
     const moving = cam.step(dt);
     draw(moving);
     lastFrame = moving ? now : 0;
@@ -354,6 +600,7 @@ async function main() {
       lastUrlCamSig = urlCamSig;
       url.schedule();
     }
+    profiler.frameEnd();
     if (moving) requestDraw();
     else if (selectionAnimates() && !document.hidden && !animTimer) {
       // Keep the selected state's border highlight animating, at a gentle frame rate.
@@ -1061,6 +1308,7 @@ async function main() {
     }
     if (drag) {
       drag.moved += Math.abs(dx) + Math.abs(dy);
+      dragging = drag.moved > 4;
       if (drag.moved > 4) {
         canvas.classList.add("dragging");
         cam.panBy(dx, dy);
@@ -1077,6 +1325,10 @@ async function main() {
     canvas.classList.remove("dragging");
     const wasTap = drag && drag.moved <= 4;
     drag = null;
+    if (dragging) {
+      dragging = false;
+      requestDraw(); // the map at full resolution, now the view has stopped
+    }
     if (!wasTap) return;
     const mx = e.clientX, my = e.clientY;
     const now = performance.now();
@@ -1139,6 +1391,7 @@ async function main() {
     pinch = null;
     if (gestureZoom) { gestureZoom = false; requestDraw(); }
     drag = null;
+    if (dragging) { dragging = false; requestDraw(); }
     canvas.classList.remove("dragging");
   });
   canvas.addEventListener("pointerleave", () => {
@@ -1200,6 +1453,7 @@ async function main() {
     if (k === "Escape") { escape(); return; }
     if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
     if (k === "?") { e.preventDefault(); help.toggle(); return; }
+    if (k === "`") { e.preventDefault(); profiler.show(!(profiler.enabled && profiler.overlay?.root.style.display !== "none")); requestDraw(); return; }
     if (help.isOpen || pedia.isOpen) return;
     if (k === "/") {
       e.preventDefault();
@@ -1231,9 +1485,11 @@ async function main() {
   function loadData(name) {
     if (!DATA_NAME.test(String(name))) return Promise.reject(new Error(`loadData: bad name "${name}"`));
     if (!dataLoads.has(name)) {
+      const t0 = performance.now();
       dataLoads.set(name, loadJSON(name, true).then((d) => {
+        profiler.task(`load ${name}`, performance.now() - t0);
         app.data[name] = d ?? null;
-        events.emit("data", { name, data: app.data[name] });
+        profiler.time(`on data ${name}`, () => events.emit("data", { name, data: app.data[name] }));
         return app.data[name];
       }));
     }
@@ -1267,8 +1523,11 @@ async function main() {
     // drawing
     requestDraw,
     invalidate() { cache.key = null; invalidateHighlight(); requestDraw(); },
+    // {id, z, space: "world" | "screen", draw(ctx, cam), sig?()}. On the globe a world-space overlay is painted into a
+    // layer draped over it; sig() (a string that changes when the drawing does, or null when it draws nothing) lets
+    // that layer be re-painted only on a change. Without sig() it is re-painted every frame.
     registerOverlay(o) {
-      if (!o || typeof o.draw !== "function") throw new Error("registerOverlay({id, z, space, draw})");
+      if (!o || typeof o.draw !== "function") throw new Error("registerOverlay({id, z, space, draw, sig?})");
       const k = overlays.findIndex((x) => x.id === o.id && o.id != null);
       if (k >= 0) overlays.splice(k, 1);
       overlays.push(o);
@@ -1378,13 +1637,16 @@ async function main() {
   // The world view: countries.json (optional; without it the map stops at the U.S. as before).
   loadData("countries").then((d) => {
     if (!d?.countries?.length) return;
-    worldLayer = createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION));
+    worldLayer = profiler.time("world layer create", () => createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION), {
+      onChange: requestDraw, direct: !/[?&]globegl=0\b/.test(location.search), // ?globegl=0: the WebGL canvases copied into the 2D one
+    }));
     app.world = worldLayer;
     cam.panMap = worldLayer.panMap;
     cam.zoomMap = worldLayer.zoomMap;
     // with WebGL the U.S. map is draped on the globe, and the camera projects through it
     if (worldLayer.drawDrape && worldLayer.canDrape?.()) cam.proj = worldLayer.camProj;
     cache.key = null; // re-render the U.S. map, masked to the U.S. now that the world shows around it
+    mapWorker?.setMask(worldLayer.insetRings());
     const cpEl = document.getElementById("country-panel");
     if (cpEl) {
       countryPanel = createCountryPanel({

@@ -574,7 +574,9 @@ function popFloor(Rpx) {
  * bannerBounds (optional {x0, x1} css px): plates of cities near or just past those edges (default: the screen) are
  * slid inside them, with the pointer still aimed at the city.
  */
-export function drawBanners(ctx, cam, w, state, yields, nation = state.nation) {
+// opts.blit(img, x, y, w, h, alpha): hand each banner's sprite over instead of drawing it into ctx (the globe's WebGL
+// context draws them: render/spriteGL.js); ctx still gives the device scale and receives what has no sprite.
+export function drawBanners(ctx, cam, w, state, yields, nation = state.nation, { blit = null } = {}) {
   const { grid } = w;
   const Rpx = grid.R * cam.scale;
   const minPop = popFloor(Rpx);
@@ -662,7 +664,8 @@ export function drawBanners(ctx, cam, w, state, yields, nation = state.nation) {
         dx = (Math.round(t.a * dx + t.e) - t.e) / t.a;
         dy = (Math.round(t.d * dy + t.f) - t.f) / t.d;
       }
-      ctx.drawImage(sp.canvas, dx, dy, sp.cssW, sp.cssH);
+      if (blit) blit(sp.canvas, dx, dy, sp.cssW, sp.cssH, alpha);
+      else ctx.drawImage(sp.canvas, dx, dy, sp.cssW, sp.cssH);
     } else {
       ctx.save();
       paintBanner(ctx, x, y, width, m, L, col, flags);

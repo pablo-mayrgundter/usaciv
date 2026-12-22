@@ -100,18 +100,21 @@ export function createMapLayer(app, { focusRect = () => null } = {}) {
   let view = null; // {model, edge, fill}
   let focusCell = -1;
   let animT0 = 0;
+  let rev = 0; // bumped with each new view, for the overlay's sig
 
   function set(model) {
     if (!model) { view = null; return; }
     const g = app.w.grid;
     if (view?.model !== model) animT0 = performance.now();
-    view = { model, edge: edgePath(g, model.mask), fill: fillPath(g, model.mask) };
+    view = { model, edge: edgePath(g, model.mask), fill: fillPath(g, model.mask), rev: ++rev };
   }
   // ms into the border animation (it rests at ANIM_MS), or -1 for the still frame.
   const animTime = () => (reduced.matches ? -1 : Math.min(ANIM_MS, Math.max(0, performance.now() - animT0)));
 
   const border = {
     id: "cityview-border", z: 6, space: "world", snapshot: true,
+    // null when nothing is drawn; the animation's time while it runs
+    sig: () => (view ? `${view.rev}|${animTime() >= 0 && animTime() < ANIM_MS ? Math.round(animTime() / 33) : "still"}` : null),
     draw(ctx, cam) {
       if (!view) return;
       const s = cam.scale;
