@@ -1464,7 +1464,7 @@ async function main() {
   // The world view: countries.json (optional; without it the map stops at the U.S. as before).
   loadData("countries").then((d) => {
     if (!d?.countries?.length) return;
-    worldLayer = profiler.time("world layer create", () => createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION)));
+    worldLayer = profiler.time("world layer create", () => createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION), { onChange: requestDraw }));
     app.world = worldLayer;
     cam.panMap = worldLayer.panMap;
     cam.zoomMap = worldLayer.zoomMap;

@@ -20,6 +20,10 @@
 //                                             level's icosahedron faces), so a pan that brings a face into view only
 //                                             builds that face; levelOf/ownerOf stay the ones last given
 //   gl.prepare(key, cells)                    build a chunk ahead of time (idle time), without drawing it
+//   gl.prepareArrays(key, {mesh, lines})      a chunk from arrays built elsewhere (the fine grid's worker); its
+//                                             selected outline then comes from gl.outlineOf(key, sel) → array | null
+//                                             (null: not ready, asked again next frame)
+//   gl.has(key)                               whether a chunk is built
 //   gl.setSelected(country | null)            the country outlined in gold
 //   gl.render(view) → canvas | null           view: see worldLayer's draw()
 //   gl.lost                                   true once the context is lost (the caller falls back to 2D)
@@ -220,6 +224,11 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     gl.bindBuffer(gl.ARRAY_BUFFER, ch.bufs[name]);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
   };
+  const fillArrays = (ch, { mesh, lines }) => {
+    upload(ch, "mesh", mesh);
+    upload(ch, "lines", lines);
+    ch.selFor = undefined;
+  };
   const fill = (ch) => {
     upload(ch, "mesh", terraceMesh(ch.cells, cur.levelOf));
     upload(ch, "lines", borderLines(ch.cells, cur.levelOf, cur.ownerOf));
@@ -265,10 +274,23 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     chunks.set(key, ch);
     evict();
   };
+  api.prepareArrays = function prepareArrays(key, arrays) {
+    if (api.lost || gl.isContextLost()) return;
+    const old = chunks.get(key);
+    if (old) drop(old);
+    const ch = newChunk(null);
+    fillArrays(ch, arrays);
+    chunks.set(key, ch);
+    evict();
+    api.vertices = countVertices();
+  };
+  api.has = (key) => chunks.has(key);
+  api.outlineOf = null;
+  // list: [{key, cells}] (built here if missing), or [{key}] for chunks given by prepareArrays (skipped until given)
   api.setChunks = function setChunks(list) {
     if (api.lost || gl.isContextLost()) return;
     active = list.map(({ key, cells: c2 }) => {
-      api.prepare(key, c2);
+      if (c2) api.prepare(key, c2);
       return key;
     });
     evict();
@@ -307,10 +329,10 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     gl.depthFunc(gl.LEQUAL);
     gl.useProgram(prog);
     setView(gl, U, view);
-    const drawn = active.map((k) => chunks.get(k)).filter(Boolean);
+    const drawn = active.filter((k) => chunks.has(k)).map((k) => [k, chunks.get(k)]);
     useTick++;
     gl.uniform1f(U.u_flat, 0);
-    for (const ch of drawn) {
+    for (const [, ch] of drawn) {
       ch.used = useTick;
       if (!ch.counts.mesh) continue;
       bind(ch, "mesh");
@@ -318,7 +340,7 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     }
     gl.uniform1f(U.u_flat, 1);
     if (view.borders) {
-      for (const ch of drawn) {
+      for (const [, ch] of drawn) {
         if (!ch.counts.lines) continue;
         bind(ch, "lines");
         gl.drawArrays(gl.LINES, 0, ch.counts.lines);
@@ -327,10 +349,15 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     if (view.outline && selected) {
       // a few px wide: the 1 px lines WebGL guarantees, drawn at small offsets
       const w = Math.max(1, Math.round(view.dpr * 1.5));
-      for (const ch of drawn) {
+      for (const [k, ch] of drawn) {
         if (ch.selFor !== selected) {
-          upload(ch, "sel", borderLines(ch.cells, cur.levelOf, cur.ownerOf, selected));
-          ch.selFor = selected;
+          const data = ch.cells ? borderLines(ch.cells, cur.levelOf, cur.ownerOf, selected) : api.outlineOf?.(k, selected);
+          if (data) {
+            upload(ch, "sel", data);
+            ch.selFor = selected;
+          } else if (!ch.cells) {
+            continue; // not ready yet
+          }
         }
         if (!ch.counts.sel) continue;
         bind(ch, "sel");
