@@ -9,10 +9,11 @@
 // Depth is distance along the view, so nearer terraces hide what is behind them, and the far side is discarded.
 // Light comes from the upper left of the view.
 //
-// The mesh renders into an offscreen canvas that the caller draws into its 2D context. createTerraceGL returns null
-// where WebGL is unavailable; the caller then keeps its Canvas 2D path.
+// The mesh renders into an offscreen canvas that the caller draws into its 2D context, or, given a shared context
+// (globeGL.js), straight into that one's canvas. createTerraceGL returns null where WebGL is unavailable; the caller
+// then keeps its Canvas 2D path.
 //
-//   createTerraceGL(cells, levelOf, ownerOf) → gl | null
+//   createTerraceGL(cells, levelOf, ownerOf, shared?) → gl | null     shared: {gl, canvas} (globeGL.js)
 //     cells: [{p: [x,y,z,ax,ay], q: Float64Array(5·k) corners, k, edgeNb, level, fill, c}]
 //     levelOf(j) → neighbour j's level, ownerOf(j) → its country (edgeNb -1: an edge inside the cell: no wall, no line)
 //   gl.setMesh(cells, levelOf, ownerOf)       replace the mesh (one chunk)
@@ -25,7 +26,9 @@
 //                                             (null: not ready, asked again next frame)
 //   gl.has(key)                               whether a chunk is built
 //   gl.setSelected(country | null)            the country outlined in gold
-//   gl.render(view) → canvas | null           view: see worldLayer's draw()
+//   gl.render(view, alpha = 1) → canvas | null   view: see worldLayer's draw(). Shared: drawn over what the context
+//                                             holds, at alpha (the nearest surface only), and null is returned
+//   gl.dispose()                              free its buffers (a shared context outlives it)
 //   gl.lost                                   true once the context is lost (the caller falls back to 2D)
 
 const FLOATS = 12; // per vertex: p(3) level(1) albers(2) colour(3) normal(3)
@@ -180,14 +183,16 @@ export function setView(gl, U, view) {
   gl.uniform1f(U.u_radial, view.radial || 0);
 }
 
-export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
+export function createTerraceGL(cells, levelOf, ownerOf = () => null, shared = null) {
   if (typeof document === "undefined") return null;
-  const canvas = document.createElement("canvas");
-  let gl = null;
-  try {
-    gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true, depth: true, preserveDrawingBuffer: true });
-  } catch {
-    gl = null;
+  const canvas = shared ? shared.canvas : document.createElement("canvas");
+  let gl = shared ? shared.gl : null;
+  if (!shared) {
+    try {
+      gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true, depth: true, preserveDrawingBuffer: true });
+    } catch {
+      gl = null;
+    }
   }
   if (!gl) return null;
   const shader = (type, src) => {
@@ -314,29 +319,53 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     }
   };
 
-  api.render = function render(view) {
+  api.render = function render(view, alpha = 1) {
     if (api.lost || gl.isContextLost()) return null;
-    const W = Math.max(1, Math.round(view.w * view.dpr)), H = Math.max(1, Math.round(view.h * view.dpr));
-    if (canvas.width !== W || canvas.height !== H) {
-      canvas.width = W;
-      canvas.height = H;
+    if (shared) {
+      gl.clearDepth(1);
+      gl.clear(gl.DEPTH_BUFFER_BIT); // over what is there (the globe's disk, a coarser level)
+    } else {
+      const W = Math.max(1, Math.round(view.w * view.dpr)), H = Math.max(1, Math.round(view.h * view.dpr));
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
+      }
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
-    gl.viewport(0, 0, W, H);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clearDepth(1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
     gl.useProgram(prog);
     setView(gl, U, view);
     const drawn = active.filter((k) => chunks.has(k)).map((k) => [k, chunks.get(k)]);
     useTick++;
     gl.uniform1f(U.u_flat, 0);
-    for (const [, ch] of drawn) {
-      ch.used = useTick;
-      if (!ch.counts.mesh) continue;
-      bind(ch, "mesh");
-      gl.drawArrays(gl.TRIANGLES, 0, ch.counts.mesh);
+    const meshes = () => {
+      for (const [, ch] of drawn) {
+        ch.used = useTick;
+        if (!ch.counts.mesh) continue;
+        bind(ch, "mesh");
+        gl.drawArrays(gl.TRIANGLES, 0, ch.counts.mesh);
+      }
+    };
+    const fading = shared && alpha < 1;
+    if (fading) {
+      // Faded over what is below like an image would be: depth first, then only the nearest surface, blended.
+      gl.colorMask(false, false, false, false);
+      meshes();
+      gl.colorMask(true, true, true, true);
+      gl.depthFunc(gl.EQUAL);
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, alpha);
+      gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+      meshes();
+      gl.depthFunc(gl.LEQUAL);
+    } else {
+      meshes();
     }
     gl.uniform1f(U.u_flat, 1);
     if (view.borders) {
@@ -368,7 +397,18 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
       }
       gl.uniform2f(U.u_px, 0, 0);
     }
+    if (shared) {
+      for (const [loc] of attrs) if (loc >= 0) gl.disableVertexAttribArray(loc);
+      gl.disable(gl.BLEND);
+      return null;
+    }
     return canvas;
+  };
+  api.dispose = () => {
+    for (const ch of chunks.values()) drop(ch);
+    chunks.clear();
+    if (shared) gl.deleteProgram(prog);
+    api.lost = true;
   };
   return api;
 }
