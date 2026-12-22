@@ -38,7 +38,11 @@ import { faceCells, faceCentre, latticeIndex } from "../geo/geodesicFace.js";
 const GLOBE_AT = 0.2, INSET_TO = 0.5, HEX_FULL = 0.8;
 const HEX_T = 0.96; // ...and only where the blend is (all but) complete: near the inset, not 30°+ away from it
 const MASK_KM = 28, MASK_BLUR_KM = 12; // the detailed map shows within this of its country's outline, edge softened
-const COS_NEAR = Math.cos((35 * Math.PI) / 180), COS_FAR = Math.cos((65 * Math.PI) / 180); // the blend's reach
+// The blend's reach, measured from the inset's centre (not the view's): only land the inset's map covers morphs into
+// its projection (all of it within BLEND_NEAR, none past BLEND_FAR). Everything else stays on the globe whatever t is,
+// since a conic projection tears and smears what lies far from it (the Arctic, and Russia at its cut meridian).
+const BLEND_NEAR = 27, BLEND_FAR = 40;
+const COS_NEAR = Math.cos((BLEND_NEAR * Math.PI) / 180), COS_FAR = Math.cos((BLEND_FAR * Math.PI) / 180);
 
 const FILLS = ["#cdbd8f", "#b9c28f", "#d3b690", "#a8b98e", "#c6a98a", "#bfb486", "#d6c79c"]; // by MAPCOLOR7
 const BORDER = "rgba(70, 52, 30, 0.55)";
@@ -150,13 +154,11 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     const sR = f.s * R_EARTH_KM;
     const [gx, gy] = [cam.x, cam.y]; // = Albers(g)
     const t = b.t, R = R_EARTH_KM;
-    // While blending, only land near the centre moves toward the inset's projection (full within BLEND_NEAR of g,
-    // none past BLEND_FAR), so far-off continents stay on the globe instead of drifting off its rim.
-    const full = t >= 1;
+    const ic = b.ic || c;
     // q: [x, y, z, ax, ay] at k → writes [px, py] to out at o; returns the depth (toward the viewer; < 0: behind).
     return function project(q, k, out, o) {
       const x = q[k], y = q[k + 1], z = q[k + 2];
-      const d = x * c[0] + y * c[1] + z * c[2];
+      const d = x * ic[0] + y * ic[1] + z * ic[2];
       const dv = x * cv[0] + y * cv[1] + z * cv[2];
       let u = R * (x * e[0] + y * e[1] + z * e[2]), v = R * (x * up[0] + y * up[1] + z * up[2]) - sR;
       if (dv < 0) { // behind: onto the horizon (a circle about the sphere's centre, which sits sR below g)
@@ -164,10 +166,10 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
         u *= s; v = vc * s - sR;
       }
       const ox = gx + u * cr - v * sr, oy = gy - u * sr - v * cr;
-      const tv = full ? 1 : t * smooth(COS_FAR, COS_NEAR, d);
+      const tv = t * smooth(COS_FAR, COS_NEAR, d);
       out[o] = ox + (q[k + 3] - ox) * tv;
       out[o + 1] = oy + (q[k + 4] - oy) * tv;
-      return dv;
+      return tv > 0.5 ? 1 : dv;
     };
   }
 
@@ -325,7 +327,8 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     // the tilt, with the 3D terraces only (the 2D fallback stays straight down)
     const tilt = grid && terraceGL() ? tiltFor(cam.scale, cam.w, cam.h, t) : 0;
     const cv = viewFrameLonLat(g[0], g[1], t, tilt).cv;
-    return (lastBlend = { t, hex, g, tilt, cv, scale: cam.scale, w: cam.w, h: cam.h });
+    const ic = inset ? toXYZ(inset.lon, inset.lat) : null;
+    return (lastBlend = { t, hex, g, tilt, cv, ic, scale: cam.scale, w: cam.w, h: cam.h });
   }
 
   function build(b, cam) {
@@ -338,14 +341,15 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       const rings = c.v.map(({ q, seam }) => {
         const n = q.length / 5;
         const r = new Float64Array(n * 2);
+        r.front = new Uint8Array(n);
         for (let k = 0; k < n; k++) {
-          if (project(q, 5 * k, r, 2 * k) > 0) front = true;
+          if (project(q, 5 * k, r, 2 * k) > 0) front = r.front[k] = 1;
         }
         for (let k = 0; k < n; k++) {
           if (k === 0) fill.moveTo(r[0], r[1]); else fill.lineTo(r[2 * k], r[2 * k + 1]);
           const k2 = (k + 1) % n;
           // stroke only the visible, real-border edges
-          if (!seam[k] && (b.t >= 1 || (dot(q, 5 * k, b) > 0 && dot(q, 5 * k2, b) > 0))) {
+          if (!seam[k] && r.front[k] && r.front[k2]) {
             edge.moveTo(r[2 * k], r[2 * k + 1]);
             edge.lineTo(r[2 * k2], r[2 * k2 + 1]);
           }
@@ -353,7 +357,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
         fill.closePath();
         return r;
       });
-      if (front || b.t >= 1) cs.push({ c, fill, edge, rings, focus: projectLonLat(project, c.focus, tmp) });
+      if (front) cs.push({ c, fill, edge, rings, focus: projectLonLat(project, c.focus, tmp) });
     }
     let terr = null;
     if (grid) {
@@ -401,7 +405,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     const d = project([x, y, z, ax, ay], 0, out, 0);
     return [out[0], out[1], d];
   }
-  const cacheKey = (b) => `${b.t >= 1 ? "inset" : `${b.g[0].toFixed(5)},${b.g[1].toFixed(5)},${b.t.toFixed(5)},${(b.tilt || 0).toFixed(4)}`}|${grid ? 1 : 0}`;
+  const cacheKey = (b) => `${b.g[0].toFixed(5)},${b.g[1].toFixed(5)},${b.t.toFixed(5)},${(b.tilt || 0).toFixed(4)}|${grid ? 1 : 0}`;
 
   function draw(ctx, cam, b) {
     if (!cache || cache.key !== cacheKey(b)) build(b, cam);
@@ -455,7 +459,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       const f = viewFrameLonLat(b.g[0], b.g[1], b.t, b.tilt || 0);
       const sel = byIso.get(selected) || null;
       const view = {
-        c: f.c, e: f.e, up: f.up, cv: f.cv, s: f.s, cr: f.cr, sr: f.sr, t: b.t, full: b.t >= 1, x: cam.x, y: cam.y,
+        c: f.c, e: f.e, up: f.up, cv: f.cv, s: f.s, cr: f.cr, sr: f.sr, t: b.t, ic: b.ic || f.c, x: cam.x, y: cam.y,
         scale: k, w: cam.w, h: cam.h, dpr, R: R_EARTH_KM, cosFar: COS_FAR, cosNear: COS_NEAR,
         radial: Math.min(LEVEL_MAX, LEVEL_PX / k / R_EARTH_KM) * (1 - smooth(0.5, HEX_T, b.t)),
         borders: true, outline: b.hex < 0.5,
@@ -650,7 +654,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
   function drawLabels(ctx, cam, b) {
     const zoom = cam.scale / fitScale(cam.w, cam.h); // 1 = the whole globe on screen
     const maxRank = zoom < 1.3 ? 2 : zoom < 2.2 ? 3 : zoom < 4 ? 4 : zoom < 7 ? 5 : 6;
-    const list = shown.filter((s) => s.c.label && (s.c.labelrank ?? 9) <= maxRank && (b.t >= 1 || s.focus[2] > 0.25))
+    const list = shown.filter((s) => s.c.label && (s.c.labelrank ?? 9) <= maxRank && s.focus[2] > 0.25)
       .sort((a, c) => (a.c.labelrank ?? 9) - (c.c.labelrank ?? 9) || (c.c.pop || 0) - (a.c.pop || 0));
     const placed = [];
     ctx.textAlign = "center";

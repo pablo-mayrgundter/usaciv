@@ -42,7 +42,9 @@ are no longer drawn on the globe (they stay for hit-testing, labels and the no-W
 disagree with the mesh: two layers that did (flat polygons under raised, screen-shifted terraces) were behind the
 breaks along the 84°E cut and the warping near the rim. The camera is a real one: an orthographic globe seen from a
 little south of overhead, tilting from straight down (whole globe) to 38° (zoomed in), with level-to-level height a
-few px at any zoom. Tilt and heights go to zero blending into an inset. The vertex shader and `frameProjection` (for
+few px at any zoom. Tilt and heights go to zero blending into an inset. The blend into an inset's projection reaches out from the inset's own
+centre (all of it within 27°, none past 40°), not from the view's: Albers smears the Arctic and tears Russia at its
+cut meridian, so land outside the U.S. map stays on the globe however far the blend has gone. The vertex shader and `frameProjection` (for
 labels, hit-testing and the zoom anchor) are the same projection. Light comes from the view's upper left.
 
 **Progressive detail for every country.** A second, 3× finer level of the world grid (`worldgrid-180.json`, cells
