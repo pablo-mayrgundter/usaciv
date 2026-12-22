@@ -66,6 +66,7 @@ async function main() {
   // world ↔ U.S. blend ({t: 0 world … 1 U.S., hex: hex map opacity}).
   let worldLayer = null;
   let globeEl = null; // the world layer's WebGL canvas, when it draws straight to the page
+  let dragging = false; // a pointer drag is moving the view
   let countryPanel = null; // ui/countryPanel.js, once the world has loaded
   let blendNow = { t: 1, hex: 1 };
   const state = {
@@ -108,7 +109,7 @@ async function main() {
     draped: !!cam.proj,
     lens: state.lens?.id ?? null,
     selected: { country: worldLayer?.selected ?? null, state: state.selectedState, city: state.selectedCity?.id ?? null },
-    cache: cache.vp ? { w: cache.img.width, h: cache.img.height, mpx: Number((cache.img.width * cache.img.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off", raster: /[?&]mapraster=gpu\b/.test(location.search) ? "gpu" : "cpu" } : null,
+    cache: cache.vp ? { w: cache.img.width, h: cache.img.height, mpx: Number((cache.img.width * cache.img.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off", raster: /[?&]mapraster=cpu\b/.test(location.search) ? "cpu" : "gpu" } : null,
     canvas: { w: canvas.width, h: canvas.height },
     overlays: overlays.length,
     world: worldLayer?.stats?.() ?? null,
@@ -243,8 +244,9 @@ async function main() {
   let mapWorker = /[?&]mapworker=0\b/.test(location.search) ? null : createMapRenderer({
     base: new URL("data/", location.href).href,
     files: { world: "world", cities: "cities", resources: "resources" },
-    // its canvas in software (default) or on the GPU (?mapraster=gpu), which then shares the GPU with the page's frames
-    raster: /[?&]mapraster=gpu\b/.test(location.search) ? "gpu" : "cpu",
+    // its canvas on the GPU (default), or in software (?mapraster=cpu: off the GPU that draws the frames, but on a Mac
+    // ~3 s a render)
+    raster: /[?&]mapraster=cpu\b/.test(location.search) ? "cpu" : "gpu",
     onResult: applyStatic,
     onFail(error) {
       console.warn("map worker: rendering on the main thread from now on", error);
@@ -306,9 +308,14 @@ async function main() {
     if (!cam.moving && !gestureZoom) scheduleWarm();
   }
 
-  function renderStatic(lead = null) {
+  // While the camera moves, the worker renders the map at 1 device px per css px: a quarter of the raster at dpr 2,
+  // which the worker's GPU canvas otherwise does in the GPU process that draws the frames (a render took ~40 ms of it,
+  // a hitch mid-pan). Once the camera settles it renders at full resolution.
+  function renderStatic(lead = null, moving = false) {
     const t0 = performance.now();
     const s = cam.scale;
+    const viaWorker = !!(mapWorker && cache.vp);
+    const rdpr = viaWorker && moving && dpr > 1 ? 1 : dpr;
     const v = mapView() || cam.view();
     const m = CACHE_MARGIN / s;
     const ox = lead ? lead[0] * PAN_LEAD * m : 0, oy = lead ? lead[1] * PAN_LEAD * m : 0;
@@ -317,14 +324,14 @@ async function main() {
     const lim = { x0: -m, y0: -m, x1: cam.worldW + m, y1: cam.worldH + m };
     const x0 = Math.max(lim.x0, Math.min(v.x0 - m + ox, lim.x1)), y0 = Math.max(lim.y0, Math.min(v.y0 - m + oy, lim.y1));
     const x1 = Math.max(x0 + m, Math.min(v.x1 + m + ox, lim.x1)), y1 = Math.max(y0 + m, Math.min(v.y1 + m + oy, lim.y1));
-    const W = Math.ceil((x1 - x0) * s * dpr), H = Math.ceil((y1 - y0) * s * dpr);
-    const vp = { x0, y0, x1: x0 + W / (s * dpr), y1: y0 + H / (s * dpr), s, dpr, cssW: W / dpr, cssH: H / dpr };
-    const wl = mapWorker && cache.vp ? workerLayers(s) : null; // queued until the worker has loaded
+    const W = Math.ceil((x1 - x0) * s * rdpr), H = Math.ceil((y1 - y0) * s * rdpr);
+    const vp = { x0, y0, x1: x0 + W / (s * rdpr), y1: y0 + H / (s * rdpr), s, dpr: rdpr, cssW: W / rdpr, cssH: H / rdpr };
+    const wl = viaWorker ? workerLayers(s) : null; // queued until the worker has loaded
     if (wl) {
       const key = cacheKey();
       // already asked for: a render at this zoom, with this key, that covers the view
       const p = mapWorker.pending();
-      if (p && p.key === key && p.vp.s === s && v.x0 >= p.vp.x0 && v.y0 >= p.vp.y0 && v.x1 <= p.vp.x1 && v.y1 <= p.vp.y1) return false;
+      if (p && p.key === key && p.vp.s === s && p.vp.dpr === rdpr && v.x0 >= p.vp.x0 && v.y0 >= p.vp.y0 && v.x1 <= p.vp.x1 && v.y1 <= p.vp.y1) return false;
       mapWorker.request({
         key, vp, W, H, lens: lensData(state.lens), lensKey: lensKeyOf(state.lens), band: state.band, showResources: state.showResources,
         resourceFilter: state.resourceFilter, selectedCityId: state.selectedCity?.id ?? null, mask: !!worldLayer, ...wl,
@@ -437,13 +444,15 @@ async function main() {
     const settling = moving || gestureZoom;
     // Out on the globe the U.S. map is hidden (too far out, or out of view): don't re-render it until it shows again.
     const hidden = c && (blendNow.hex <= 0.02 || !v);
-    const want = !hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2);
+    // dragging, too, counts for the resolution (a low one while the view moves, full once it stops)
+    const interacting = settling || dragging;
+    const want = !hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || (!interacting && c.dpr < dpr) || ratio > 2);
     if (want && (!c || profiler.runs("static"))) {
       profiler.begin("static");
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && v && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
-      const rendered = renderStatic(pan); // false: asked of the worker, which warms up after it
+      const rendered = renderStatic(pan, interacting); // false: asked of the worker, which warms up after it
       profiler.end("static");
       if (rendered && !settling) scheduleWarm();
     }
@@ -1280,6 +1289,7 @@ async function main() {
     }
     if (drag) {
       drag.moved += Math.abs(dx) + Math.abs(dy);
+      dragging = drag.moved > 4;
       if (drag.moved > 4) {
         canvas.classList.add("dragging");
         cam.panBy(dx, dy);
@@ -1296,6 +1306,10 @@ async function main() {
     canvas.classList.remove("dragging");
     const wasTap = drag && drag.moved <= 4;
     drag = null;
+    if (dragging) {
+      dragging = false;
+      requestDraw(); // the map at full resolution, now the view has stopped
+    }
     if (!wasTap) return;
     const mx = e.clientX, my = e.clientY;
     const now = performance.now();
@@ -1358,6 +1372,7 @@ async function main() {
     pinch = null;
     if (gestureZoom) { gestureZoom = false; requestDraw(); }
     drag = null;
+    if (dragging) { dragging = false; requestDraw(); }
     canvas.classList.remove("dragging");
   });
   canvas.addEventListener("pointerleave", () => {

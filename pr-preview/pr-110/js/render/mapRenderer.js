@@ -9,7 +9,7 @@
 //     renderer.setMask(rings)        the U.S. outline the renders with req.mask are masked to (insetMask.js)
 //     renderer.warm(jobs, req)       paint sprites for these views in the worker, after any render
 //   onResult({req, bitmap, hits, ms, timings, masked}); onFail(error, req?) once the worker can't render (the caller renders itself)
-export function createMapRenderer({ base, files, raster = "cpu", onResult, onFail }) {
+export function createMapRenderer({ base, files, raster = "gpu", onResult, onFail }) {
   if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") return null;
   let worker;
   try {
