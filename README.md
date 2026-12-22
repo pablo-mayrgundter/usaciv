@@ -166,9 +166,9 @@ JSON** copies a snapshot of all of it, with the view and the machine, to paste i
 fine grid's meshes are built in workers (`render/mapWorker.js`, `render/fineWorker.js`), so their rows are under the
 tasks outside frames; `?mapworker=0` renders the map on the main thread instead, to compare. The globe, its terraces and the draped map draw
 into one WebGL canvas under the 2D one (`render/globeGL.js`); `?globegl=0` copies a canvas per renderer into the 2D
-one instead, as before. City banners are drawn there too, from one sprite atlas (`render/spriteGL.js`). The map
-worker's canvas is a software one by default, so its raster stays off the GPU that draws the frames; `?mapraster=gpu`
-gives it an accelerated one, to compare. `window.perf` is the same
+one instead, as before. City banners are drawn there too, from one sprite atlas (`render/spriteGL.js`). While the view moves,
+the map worker renders at 1 device px per css px (its raster shares the GPU with the frames), and at full resolution once
+it stops; `?mapraster=cpu` gives the worker a software canvas instead (off the GPU, but far slower on a Mac). `window.perf` is the same
 from the console. The code is `web/js/perf/` (ported from celestiary's); `node --test web/js/*/*.test.js` runs the
 JavaScript tests.
 
