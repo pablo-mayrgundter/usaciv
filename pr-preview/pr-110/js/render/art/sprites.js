@@ -34,6 +34,16 @@ export function freeze(cv) {
   return frozen && typeof cv.transferToImageBitmap === "function" ? cv.transferToImageBitmap() : cv;
 }
 
+// Drafts: a map drawn while the view moves is replaced once it stops, so it takes a sprite already painted at another
+// size (scaled) before painting one: painting is most of a render at a new zoom.
+let draft = false;
+export function draftSprites(on) {
+  draft = on;
+}
+/** Whether a sprite painted at `have` device px per unit does for a draft that wants `want`. */
+export const draftFits = (have, want) => draft && have >= want * 0.6 && have <= want * 3;
+const lastUpx = new Map(); // key → the upx it was last painted or used at
+
 function newCanvas(w, h) {
   if (typeof document !== "undefined") {
     const cv = document.createElement("canvas");
@@ -57,8 +67,13 @@ export function deviceScale(ctx) {
 }
 
 export function getSprite(key, upx, box, paint) {
-  const k = `${key}@${upx}`;
+  let k = `${key}@${upx}`;
   let spr = cache.get(k);
+  if (!spr && draftFits(lastUpx.get(key), upx)) {
+    const k2 = `${key}@${lastUpx.get(key)}`;
+    spr = cache.get(k2); // may be evicted by now
+    if (spr) k = k2;
+  } else lastUpx.set(key, upx);
   if (spr) {
     stats.hits++;
     cache.delete(k);
@@ -66,6 +81,7 @@ export function getSprite(key, upx, box, paint) {
     return spr;
   }
   stats.misses++;
+  lastUpx.set(key, upx);
   const t0 = typeof performance !== "undefined" ? performance.now() : 0;
   const pw = Math.max(1, Math.ceil((box.x1 - box.x0) * upx));
   const ph = Math.max(1, Math.ceil((box.y1 - box.y0) * upx));
@@ -141,6 +157,7 @@ export const spriteStats = () => ({ ...stats, painted: Math.round(stats.painted 
 
 export function clearSprites() {
   cache.clear();
+  lastUpx.clear();
   patternTiles.clear();
   stats.count = 0;
   stats.pixels = 0;

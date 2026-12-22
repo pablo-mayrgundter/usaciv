@@ -306,7 +306,7 @@ async function main() {
     profiler.task("U.S. map render (worker)", ms);
     profiler.task("U.S. map apply", performance.now() - t0);
     requestDraw();
-    if (!cam.moving && !gestureZoom) scheduleWarm();
+    if (!cam.moving && !gestureZoom && vp.dpr === dpr) scheduleWarm(); // (a low-resolution one: the full one is still to come)
   }
 
   // While the camera moves, the worker renders the map at 1 device px per css px: a quarter of the raster at dpr 2,
@@ -335,7 +335,7 @@ async function main() {
       if (p && p.key === key && p.vp.s === s && p.vp.dpr === rdpr && v.x0 >= p.vp.x0 && v.y0 >= p.vp.y0 && v.x1 <= p.vp.x1 && v.y1 <= p.vp.y1) return false;
       mapWorker.request({
         key, vp, W, H, lens: lensData(state.lens), lensKey: lensKeyOf(state.lens), band: state.band, showResources: state.showResources,
-        resourceFilter: state.resourceFilter, selectedCityId: state.selectedCity?.id ?? null, mask: !!worldLayer, ...wl,
+        resourceFilter: state.resourceFilter, selectedCityId: state.selectedCity?.id ?? null, mask: !!worldLayer, draft: rdpr < dpr, ...wl,
       });
       return false;
     }
@@ -430,8 +430,23 @@ async function main() {
     if (list.length > 60) list.shift();
   }
 
+  // The camera comes to rest for a moment between two wheel notches or trackpad flicks. A full map started there is
+  // out of date by the next one, and its raster holds up the frames, so the view counts as moving until it has been
+  // still this long.
+  const SETTLE_MS = 160;
+  const still = { x: NaN, y: NaN, s: NaN, since: -Infinity, timer: 0 };
+  const settled = () => performance.now() - still.since >= SETTLE_MS;
+  function trackStill(now) {
+    if (cam.x === still.x && cam.y === still.y && cam.scale === still.s) return;
+    if (!Number.isNaN(still.x)) still.since = now; // (the first view was never moving)
+    still.x = cam.x;
+    still.y = cam.y;
+    still.s = cam.scale;
+  }
+
   function draw(moving) {
     const t0 = performance.now();
+    trackStill(t0);
     profiler.begin("blend");
     blendNow = worldLayer ? worldLayer.blend(cam) : { t: 1, hex: 1 };
     const v = mapView();
@@ -442,7 +457,10 @@ async function main() {
     const ratio = c ? cam.scale / c.s : 1;
     // Re-render when the cache misses the view, when the zoom has settled, or when a zoom-in gets too blurry.
     // A pinch counts as moving: the scale changes every pointer event, and re-rendering each one would stall.
-    const settling = moving || gestureZoom;
+    const settling = moving || gestureZoom || !settled();
+    if (settling && !moving && !gestureZoom && !still.timer) {
+      still.timer = setTimeout(() => { still.timer = 0; requestDraw(); }, SETTLE_MS); // look again once it may have settled
+    }
     // Out on the globe the U.S. map is hidden (too far out, or out of view): don't re-render it until it shows again.
     const hidden = c && (blendNow.hex <= 0.02 || !v);
     // dragging, too, counts for the resolution (a low one while the view moves, full once it stops)

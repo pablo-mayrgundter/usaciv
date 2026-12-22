@@ -8,14 +8,15 @@
 //                                     page's frames), "gpu": an accelerated one, drawn in strips (strips: 0 = as
 //                                     many as its size needs, 1 = in one piece)
 //      {type: "render", id, vp, W, H, lens?, lensKey, band, showResources, resourceFilter, selectedCityId,
-//       layers: [{id, z, module}], args: {module: args}}               lens: sent when lensKey changes
+//       layers: [{id, z, module}], args: {module: args}, draft}        lens: sent when lensKey changes; draft: the view
+//                                     is moving, so sprites painted at another size do (sprites.js)
 //      {type: "mask", rings}                                          the U.S. outline (insetMask.js), for renders with mask
 //      {type: "warm", jobs: [vp, …], lensKey, selectedCityId, layers, args}   paint sprites for these views, in turn
 // out: {type: "ready"} | {type: "failed", error}
 //      {type: "result", id, bitmap, hits: [{item: index into resources.items, x, y, r}], ms, timings, masked}
 //                                     masked: the mask asked for is applied (false: this canvas can't blur; main does it)
 //      {type: "error", id, error}                                     this render failed (the main thread renders it)
-import { freezeSprites } from "./art/sprites.js";
+import { freezeSprites, draftSprites } from "./art/sprites.js";
 import { prepareWorld, applyLens } from "../world.js";
 import { drawStatic, warmSprites } from "./map.js";
 import { insetPath, makeInsetMask, stampInsetMask } from "./insetMask.js";
@@ -162,6 +163,7 @@ async function render(m) {
   const pxKm = 1 / (m.vp.s * m.vp.dpr), pad = STRIP_PAD_R * w.grid.R;
   let bitmap = null;
   try {
+    draftSprites(!!m.draft);
     for (let k = 0; k < n; k++) {
       shiftY = k * sh;
       const y0 = m.vp.y0 + shiftY * pxKm;
@@ -194,6 +196,7 @@ async function render(m) {
     }
   } finally {
     shiftY = 0;
+    draftSprites(false);
   }
   const out = (hits.resources || []).map((p) => ({ item: itemIndex.get(p.item) ?? -1, x: p.x, y: p.y, r: p.r }));
   post({ type: "result", id: m.id, bitmap, hits: out, ms: performance.now() - t0, timings, masked }, [bitmap]);
