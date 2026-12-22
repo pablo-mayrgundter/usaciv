@@ -129,7 +129,7 @@ The flow is always **source → interim → builder → web/data**:
 The browser side has a small app API (`web/js/app/api.js`, documented in `docs/DATA_CONTRACTS.md`). The City View,
 the Advisors and the map layers are all **extensions** built on it, and so can anything you add:
 - `registerStaticLayer` draws into the cached map.
-- `registerOverlay` draws per frame.
+- `registerOverlay` draws per frame; a `sig()` saying when its drawing changes spares the globe re-painting it.
 - `registerMode` and `ui.dock` give you a docked screen.
 - `addMapToggle` adds a switch to the Map menu.
 - `loadData` lazy-loads a data file.

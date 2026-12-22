@@ -15,7 +15,11 @@
 //   createTerraceGL(cells, levelOf, ownerOf) → gl | null
 //     cells: [{p: [x,y,z,ax,ay], q: Float64Array(5·k) corners, k, edgeNb, level, fill, c}]
 //     levelOf(j) → neighbour j's level, ownerOf(j) → its country (edgeNb -1: an edge inside the cell: no wall, no line)
-//   gl.setMesh(cells, levelOf, ownerOf)       replace the mesh
+//   gl.setMesh(cells, levelOf, ownerOf)       replace the mesh (one chunk)
+//   gl.setChunks([{key, cells}])              draw these chunks: each one's buffers are built once and kept (the fine
+//                                             level's icosahedron faces), so a pan that brings a face into view only
+//                                             builds that face; levelOf/ownerOf stay the ones last given
+//   gl.prepare(key, cells)                    build a chunk ahead of time (idle time), without drawing it
 //   gl.setSelected(country | null)            the country outlined in gold
 //   gl.render(view) → canvas | null           view: see worldLayer's draw()
 //   gl.lost                                   true once the context is lost (the caller falls back to 2D)
@@ -200,33 +204,78 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     console.warn("world terraces: WebGL shaders failed, using Canvas 2D", err);
     return null;
   }
-  const bufs = { mesh: gl.createBuffer(), lines: gl.createBuffer(), sel: gl.createBuffer() };
-  const counts = { mesh: 0, lines: 0, sel: 0 };
-  const upload = (name, data) => {
-    counts[name] = data.length / FLOATS;
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufs[name]);
+  // Chunks of the mesh, by key, each with its own buffers: the drawn ones are `active`.
+  const chunks = new Map();
+  let active = [];
+  let useTick = 0;
+  const newChunk = (cells2) => ({
+    cells: cells2,
+    bufs: { mesh: gl.createBuffer(), lines: gl.createBuffer(), sel: gl.createBuffer() },
+    counts: { mesh: 0, lines: 0, sel: 0 },
+    selFor: null,
+    used: 0,
+  });
+  const upload = (ch, name, data) => {
+    ch.counts[name] = data.length / FLOATS;
+    gl.bindBuffer(gl.ARRAY_BUFFER, ch.bufs[name]);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
   };
+  const fill = (ch) => {
+    upload(ch, "mesh", terraceMesh(ch.cells, cur.levelOf));
+    upload(ch, "lines", borderLines(ch.cells, cur.levelOf, cur.ownerOf));
+    ch.selFor = undefined; // the selected outline is built when drawn
+  };
+  const drop = (ch) => {
+    for (const b of Object.values(ch.bufs)) gl.deleteBuffer(b);
+  };
+  const MAX_CHUNKS = 14; // kept beyond the drawn ones, least recently drawn dropped first
+  const evict = () => {
+    if (chunks.size <= MAX_CHUNKS) return;
+    const keep = new Set(active);
+    const old = [...chunks.entries()].filter(([k]) => !keep.has(k)).sort((a, b) => a[1].used - b[1].used);
+    for (const [k, ch] of old.slice(0, chunks.size - MAX_CHUNKS)) {
+      drop(ch);
+      chunks.delete(k);
+    }
+  };
+  const countVertices = () => active.reduce((n, k) => n + (chunks.get(k)?.counts.mesh ?? 0), 0);
   const attrs = [["a_p", 3, 0], ["a_l", 1, 3], ["a_a", 2, 4], ["a_c", 3, 6], ["a_n", 3, 9]].map(([n, s, o]) => [gl.getAttribLocation(prog, n), s, o]);
   const U = {};
   for (const name of ["u_e", "u_up", "u_cv", "u_s", "u_size", "u_px", "u_scale", "u_R", "u_radial", "u_flat"]) {
     U[name] = gl.getUniformLocation(prog, name);
   }
   const api = { lost: false, canvas, vertices: 0, gl };
-  let cur = { cells, levelOf, ownerOf }, selected = null;
-  /** Replace the mesh (the fine level does, as faces come into view). */
+  let cur = { levelOf, ownerOf }, selected = null;
+  /** Replace the mesh with one chunk. */
   api.setMesh = function setMesh(cells2, levelOf2, ownerOf2 = cur.ownerOf) {
     if (api.lost || gl.isContextLost()) return;
-    cur = { cells: cells2, levelOf: levelOf2, ownerOf: ownerOf2 };
-    upload("mesh", terraceMesh(cells2, levelOf2));
-    upload("lines", borderLines(cells2, levelOf2, ownerOf2));
-    upload("sel", selected ? borderLines(cells2, levelOf2, ownerOf2, selected) : new Float32Array(0));
-    api.vertices = counts.mesh;
+    cur = { levelOf: levelOf2, ownerOf: ownerOf2 };
+    for (const ch of chunks.values()) drop(ch);
+    chunks.clear();
+    const ch = newChunk(cells2);
+    fill(ch);
+    chunks.set("", ch);
+    active = [""];
+    api.vertices = countVertices();
+  };
+  api.prepare = function prepare(key, cells2) {
+    if (api.lost || gl.isContextLost() || chunks.has(key)) return;
+    const ch = newChunk(cells2);
+    fill(ch);
+    chunks.set(key, ch);
+    evict();
+  };
+  api.setChunks = function setChunks(list) {
+    if (api.lost || gl.isContextLost()) return;
+    active = list.map(({ key, cells: c2 }) => {
+      api.prepare(key, c2);
+      return key;
+    });
+    evict();
+    api.vertices = countVertices();
   };
   api.setSelected = function setSelected(c) {
-    if (c === selected || api.lost || gl.isContextLost()) return;
-    selected = c;
-    upload("sel", c ? borderLines(cur.cells, cur.levelOf, cur.ownerOf, c) : new Float32Array(0));
+    selected = c; // each drawn chunk's outline follows when drawn
   };
   api.setMesh(cells, levelOf, ownerOf);
   canvas.addEventListener("webglcontextlost", (e) => {
@@ -234,8 +283,8 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     api.lost = true;
   });
 
-  const bind = (name) => {
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufs[name]);
+  const bind = (ch, name) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, ch.bufs[name]);
     for (const [loc, size, off] of attrs) {
       if (loc < 0) continue;
       gl.enableVertexAttribArray(loc);
@@ -258,22 +307,39 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     gl.depthFunc(gl.LEQUAL);
     gl.useProgram(prog);
     setView(gl, U, view);
+    const drawn = active.map((k) => chunks.get(k)).filter(Boolean);
+    useTick++;
     gl.uniform1f(U.u_flat, 0);
-    bind("mesh");
-    gl.drawArrays(gl.TRIANGLES, 0, counts.mesh);
-    gl.uniform1f(U.u_flat, 1);
-    if (view.borders && counts.lines) {
-      bind("lines");
-      gl.drawArrays(gl.LINES, 0, counts.lines);
+    for (const ch of drawn) {
+      ch.used = useTick;
+      if (!ch.counts.mesh) continue;
+      bind(ch, "mesh");
+      gl.drawArrays(gl.TRIANGLES, 0, ch.counts.mesh);
     }
-    if (view.outline && counts.sel) {
-      bind("sel");
+    gl.uniform1f(U.u_flat, 1);
+    if (view.borders) {
+      for (const ch of drawn) {
+        if (!ch.counts.lines) continue;
+        bind(ch, "lines");
+        gl.drawArrays(gl.LINES, 0, ch.counts.lines);
+      }
+    }
+    if (view.outline && selected) {
       // a few px wide: the 1 px lines WebGL guarantees, drawn at small offsets
       const w = Math.max(1, Math.round(view.dpr * 1.5));
-      for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1], [-1, 0], [0, -1]].slice(0, w * 2 + 1)) {
-        gl.uniform2f(U.u_px, dx / view.dpr, dy / view.dpr);
-        gl.drawArrays(gl.LINES, 0, counts.sel);
+      for (const ch of drawn) {
+        if (ch.selFor !== selected) {
+          upload(ch, "sel", borderLines(ch.cells, cur.levelOf, cur.ownerOf, selected));
+          ch.selFor = selected;
+        }
+        if (!ch.counts.sel) continue;
+        bind(ch, "sel");
+        for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1], [-1, 0], [0, -1]].slice(0, w * 2 + 1)) {
+          gl.uniform2f(U.u_px, dx / view.dpr, dy / view.dpr);
+          gl.drawArrays(gl.LINES, 0, ch.counts.sel);
+        }
       }
+      gl.uniform2f(U.u_px, 0, 0);
     }
     return canvas;
   };
