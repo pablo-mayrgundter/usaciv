@@ -7,6 +7,8 @@
 //                                    selectedCityId, layers: [{id, z, module}], args}; replaces any queued one
 //     renderer.pending()             the request in flight or queued (null: none)
 //     renderer.setMask(rings)        the U.S. outline the renders with req.mask are masked to (insetMask.js)
+//     renderer.backdrop(req, done)   a render without names and icons, when the worker has nothing else to do;
+//                                    done(bitmap | null): null if it was dropped for a render
 //     renderer.warm(jobs, req)       paint sprites for these views in the worker, after any render
 //   onResult({req, bitmap, hits, ms, timings, masked}); onFail(error, req?) once the worker can't render (the caller renders itself)
 export function createMapRenderer({ base, files, raster = "gpu", strips = 0, onResult, onFail }) {
@@ -17,6 +19,7 @@ export function createMapRenderer({ base, files, raster = "gpu", strips = 0, onR
   } catch {
     return null;
   }
+  let onBackdrop = null;
   let inflight = null, next = null, seq = 0, sentLensKey = undefined, dead = false;
   const r = { ready: false };
   const fail = (error, req) => {
@@ -53,6 +56,11 @@ export function createMapRenderer({ base, files, raster = "gpu", strips = 0, onR
       inflight = null;
       onResult({ req, bitmap: m.bitmap, hits: m.hits, ms: m.ms, timings: m.timings, masked: m.masked });
       flush();
+    } else if (m.type === "backdrop") {
+      const done = onBackdrop;
+      onBackdrop = null;
+      if (m.bitmap && !m.masked) m.bitmap.close(); // without its mask it would cover the neighbours
+      done?.(m.bitmap && m.masked ? m.bitmap : null);
     } else if (m.type === "error") {
       const req = inflight;
       inflight = null;
@@ -77,6 +85,16 @@ export function createMapRenderer({ base, files, raster = "gpu", strips = 0, onR
     } catch {
       // not cloneable: no warm-up
     }
+  };
+  r.backdrop = (req, done) => {
+    if (dead || !r.ready || onBackdrop || inflight || next || req.lensKey !== sentLensKey) return false;
+    try {
+      worker.postMessage({ ...req, type: "backdrop" });
+    } catch {
+      return false;
+    }
+    onBackdrop = done;
+    return true;
   };
   r.dead = () => dead;
   return r;

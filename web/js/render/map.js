@@ -14,7 +14,7 @@ import { OCEAN_DEEP_CSS } from "../terrain.js";
 import { LABEL_FONT, LABEL_SPACING, stateIndex, stateOutline } from "../world.js";
 import { drawIcon, hasIcon } from "../icons.js";
 import { drawTerrainGlyphs, GLYPHS_MIN_RPX } from "./art/terrain.js";
-import { drawCityTile, cityTileVisible, cityIsDot, metroSpill } from "./art/city.js";
+import { drawCityTile, paintBaseSprite, cityTileVisible, cityIsDot, metroSpill } from "./art/city.js";
 import { drawWater, drawRivers, strokeSegs } from "./art/water.js";
 import { lodFor } from "./art/lod.js";
 
@@ -255,6 +255,20 @@ function drawCityTiles(ctx, w, Rpx, s, lod, selectedCity, vp) {
 }
 
 
+
+/** Jobs that paint one small sprite of every city tile, for drafts (art/city.js): run them in idle time. */
+export function baseSpriteJobs(w, per = 12) {
+  const list = [...w.cityByCell, ...metroSpill(w)];
+  const jobs = [];
+  for (let k = 0; k < list.length; k += per) {
+    jobs.push(() => {
+      for (const [cell, city] of list.slice(k, k + per)) {
+        paintBaseSprite(city, w.grid.R, { stateColor: w.stateColor[w.raw.owner[cell]] || [200, 200, 200], seed: cell });
+      }
+    });
+  }
+  return jobs;
+}
 
 /**
  * Warm the sprite caches for a render of `vp` without drawing anything that matters: paints the terrain-glyph and
