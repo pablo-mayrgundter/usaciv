@@ -4,8 +4,8 @@
 // Each land cell is a hex (or pentagon) prism: its top sits at its altitude level, and a side wall drops to every
 // lower neighbour (water is level 0, the sea surface). Borders are lines along cell edges between two countries, on
 // top of the higher cell; the selected country's outline is gold. The vertex shader is worldLayer's frame projection
-// (frameProjection there, kept in step): an orthographic globe seen from a camera tilted toward the south as you zoom
-// in, turned toward Albers by t and blended into Albers per vertex near an inset, where tilt and heights go to zero.
+// (frameProjection there, kept in step): an orthographic globe, north up, seen from a camera tilted toward the south
+// at middle zooms.
 // Depth is distance along the view, so nearer terraces hide what is behind them, and the far side is discarded.
 // Light comes from the upper left of the view.
 //
@@ -25,47 +25,44 @@ const BORDER = [0.27, 0.2, 0.12];
 const SELECTED = [0.98, 0.84, 0.47];
 const LINE_UP = 0.15; // lines sit this many levels above their cell's top, clear of it
 
+// The globe's projection, shared with the drape (drapeGL.js): an orthographic globe centred on g (u_c), seen from a
+// camera tilted toward the south (u_up, u_cv), north up. a_l lifts a point off the sphere by u_radial per level.
+export const PROJECT_GLSL = `
+uniform vec3 u_e, u_up, u_cv; // east; screen up and the view direction (tilted)
+uniform float u_s;            // sin(tilt): g's own height on the tilted screen, taken off so g stays at the centre
+uniform vec2 u_size;          // css px
+uniform vec2 u_px;            // screen offset, css px (to thicken lines)
+uniform float u_scale, u_R, u_radial;
+float projectDv;
+vec4 project(vec3 p, float level) {
+  float r = 1.0 + level * u_radial;
+  projectDv = dot(p, u_cv);
+  vec2 m = vec2(u_R * r * dot(p, u_e), -u_R * (r * dot(p, u_up) - u_s)); // from the camera centre, km, y down
+  vec2 px = m * u_scale + u_px;
+  return vec4(px.x / (u_size.x * 0.5), -px.y / (u_size.y * 0.5), -r * projectDv * 0.45, 1.0);
+}`;
+
 const VS = `
 attribute vec3 a_p;
 attribute float a_l;
 attribute vec2 a_a;
 attribute vec3 a_c;
 attribute vec3 a_n;
-uniform vec3 u_c, u_e, u_up, u_cv; // view centre g; east; screen up and view direction (tilted)
-uniform float u_s;       // sin(tilt): g's own height on the tilted screen, taken off so g stays at the centre
-uniform vec2 u_rot;      // cos, sin of the turn toward Albers
-uniform vec2 u_cam;      // camera centre, map km
-uniform vec2 u_size;     // css px
-uniform vec2 u_px;       // screen offset, css px (to thicken lines)
-uniform float u_scale;   // px per km
-uniform float u_t, u_R, u_radial, u_flat;
-uniform vec3 u_ic;       // the inset's centre: the blend into its projection reaches out from here
-uniform vec2 u_near;     // cos of the blend's far and near reach
+uniform float u_flat;
+${PROJECT_GLSL}
 varying vec3 v_c;
 varying float v_d;
 void main() {
-  float r = 1.0 + a_l * u_radial;
-  float d = dot(a_p, u_ic);
-  float dv = dot(a_p, u_cv);
-  float u = u_R * r * dot(a_p, u_e), v = u_R * (r * dot(a_p, u_up) - u_s);
-  // (no horizon clamp, unlike the 2D polygons: a triangle across the horizon keeps its shape, and the pixels past
-  // the horizon are discarded)
-  vec2 o = vec2(u * u_rot.x - v * u_rot.y, -u * u_rot.y - v * u_rot.x); // from the camera centre, km, y down
-  float tv = u_t * smoothstep(u_near.x, u_near.y, d);
-  vec2 m = mix(o, a_a - u_cam, tv);
-  vec2 px = m * u_scale + u_px;
-  gl_Position = vec4(px.x / (u_size.x * 0.5), -px.y / (u_size.y * 0.5), -mix(r * dv, 1.0 + a_l * 0.01, tv) * 0.45, 1.0);
+  gl_Position = project(a_p, a_l);
   if (u_flat > 0.5) {
     v_c = a_c;
   } else {
     // light from the upper left of the view, a little toward the viewer
-    vec3 nv = vec3(dot(a_n, u_e), dot(a_n, u_up), dot(a_n, u_cv));
-    vec3 ns = vec3(nv.x * u_rot.x - nv.y * u_rot.y, nv.x * u_rot.y + nv.y * u_rot.x, nv.z);
-    ns = normalize(mix(ns, vec3(0.0, 0.0, 1.0), tv));
+    vec3 ns = normalize(vec3(dot(a_n, u_e), dot(a_n, u_up), dot(a_n, u_cv)));
     float lam = max(0.0, dot(ns, normalize(vec3(-0.45, 0.55, 0.7))));
     v_c = a_c * min(1.06, 0.6 + 0.5 * lam);
   }
-  v_d = tv > 0.5 ? 1.0 : dv;
+  v_d = projectDv;
 }`;
 
 const FS = `
@@ -162,6 +159,19 @@ export function borderLines(cells, levelOf, ownerOf, sel = null) {
   return out;
 }
 
+/** The projection's uniforms (PROJECT_GLSL) from a view: {e, up, cv, s, w, h, scale, R, radial}. */
+export function setView(gl, U, view) {
+  gl.uniform3fv(U.u_e, view.e);
+  gl.uniform3fv(U.u_up, view.up);
+  gl.uniform3fv(U.u_cv, view.cv);
+  gl.uniform1f(U.u_s, view.s);
+  gl.uniform2f(U.u_size, view.w, view.h);
+  gl.uniform2f(U.u_px, 0, 0);
+  gl.uniform1f(U.u_scale, view.scale);
+  gl.uniform1f(U.u_R, view.R);
+  gl.uniform1f(U.u_radial, view.radial || 0);
+}
+
 export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
   if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
@@ -199,7 +209,7 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
   };
   const attrs = [["a_p", 3, 0], ["a_l", 1, 3], ["a_a", 2, 4], ["a_c", 3, 6], ["a_n", 3, 9]].map(([n, s, o]) => [gl.getAttribLocation(prog, n), s, o]);
   const U = {};
-  for (const name of ["u_c", "u_e", "u_up", "u_cv", "u_s", "u_rot", "u_cam", "u_size", "u_px", "u_scale", "u_t", "u_ic", "u_R", "u_radial", "u_flat", "u_near"]) {
+  for (const name of ["u_e", "u_up", "u_cv", "u_s", "u_size", "u_px", "u_scale", "u_R", "u_radial", "u_flat"]) {
     U[name] = gl.getUniformLocation(prog, name);
   }
   const api = { lost: false, canvas, vertices: 0 };
@@ -247,21 +257,7 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.useProgram(prog);
-    gl.uniform3fv(U.u_c, view.c);
-    gl.uniform3fv(U.u_e, view.e);
-    gl.uniform3fv(U.u_up, view.up);
-    gl.uniform3fv(U.u_cv, view.cv);
-    gl.uniform1f(U.u_s, view.s);
-    gl.uniform2f(U.u_rot, view.cr, view.sr);
-    gl.uniform2f(U.u_cam, view.x, view.y);
-    gl.uniform2f(U.u_size, view.w, view.h);
-    gl.uniform2f(U.u_px, 0, 0);
-    gl.uniform1f(U.u_scale, view.scale);
-    gl.uniform1f(U.u_t, view.t);
-    gl.uniform3fv(U.u_ic, view.ic);
-    gl.uniform1f(U.u_R, view.R);
-    gl.uniform1f(U.u_radial, view.radial);
-    gl.uniform2f(U.u_near, view.cosFar, view.cosNear);
+    setView(gl, U, view);
     gl.uniform1f(U.u_flat, 0);
     bind("mesh");
     gl.drawArrays(gl.TRIANGLES, 0, counts.mesh);
