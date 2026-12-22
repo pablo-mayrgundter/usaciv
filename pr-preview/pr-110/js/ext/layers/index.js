@@ -23,7 +23,29 @@ export function install(app) {
   const model = createModel(app.w);
   const on = Object.fromEntries(TOGGLES.map((t) => [t.id, t.def]));
   const layers = makeLayers(model, on, { tips, app });
-  for (const l of layers) app.registerStaticLayer(l);
+  // The same layers can be drawn in the map renderer's worker (worker.js): what it needs to rebuild them there.
+  const loaded = [];
+  const workerSpec = {
+    module: new URL("./worker.js", import.meta.url).href,
+    args: () => {
+      const cv = app.cityView;
+      const mm = cv?.city ? cv.model : null;
+      return {
+        on: { ...on },
+        data: loaded.slice(),
+        cityView: mm ? {
+          city: { id: cv.city.id },
+          model: {
+            city: mm.city ? { cell: mm.city.cell } : null,
+            placed: (mm.placed || []).map((d) => (d && d.cell != null ? { cell: d.cell } : null)),
+            inCity: (mm.inCity || []).map(() => 1),
+            tiles: (mm.tiles || []).map((t) => (t ? { x: t.x, y: t.y } : null)),
+          },
+        } : null,
+      };
+    },
+  };
+  for (const l of layers) app.registerStaticLayer(Object.assign(l, { worker: workerSpec }));
 
   for (const t of TOGGLES) {
     app.ui.addMapToggle({
@@ -38,6 +60,7 @@ export function install(app) {
 
   const apply = (name, data) => {
     model.setData(name, data);
+    if (!loaded.includes(name)) loaded.push(name);
     app.requestDraw();
   };
   for (const name of ["infrastructure", "military", "wonders", "trade"]) {
