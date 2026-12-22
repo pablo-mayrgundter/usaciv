@@ -318,7 +318,8 @@ let measureCtx = null;
 /** Width of `text` in em at LABEL_FONT with LABEL_SPACING between letters (falls back to an estimate). */
 function labelEm(text) {
   try {
-    measureCtx ??= document.createElement("canvas").getContext("2d");
+    // (in a worker, the map renderer's, an OffscreenCanvas measures the same)
+    measureCtx ??= (typeof document !== "undefined" ? document.createElement("canvas") : new OffscreenCanvas(1, 1)).getContext("2d");
     measureCtx.font = `100px ${LABEL_FONT}`;
     let wsum = 0;
     for (const ch of text) wsum += measureCtx.measureText(ch).width;

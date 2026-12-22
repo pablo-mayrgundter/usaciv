@@ -24,6 +24,7 @@ import { installExtensions } from "./ext/index.js";
 import { initShare } from "./app/share.js";
 import { initHelp } from "./app/help.js";
 import { perf as profiler } from "./perf/perf.js";
+import { createMapRenderer } from "./render/mapRenderer.js";
 
 const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 
@@ -106,7 +107,7 @@ async function main() {
     draped: !!cam.proj,
     lens: state.lens?.id ?? null,
     selected: { country: worldLayer?.selected ?? null, state: state.selectedState, city: state.selectedCity?.id ?? null },
-    cache: cache.vp ? { w: cache.cv.width, h: cache.cv.height, mpx: Number((cache.cv.width * cache.cv.height / 1e6).toFixed(2)) } : null,
+    cache: cache.vp ? { w: cache.cv.width, h: cache.cv.height, mpx: Number((cache.cv.width * cache.cv.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off" } : null,
     canvas: { w: canvas.width, h: canvas.height },
     overlays: overlays.length,
     world: worldLayer?.stats?.() ?? null,
@@ -229,6 +230,66 @@ async function main() {
 
   // lead: [-1|0|1, -1|0|1], the direction a pan ran off the cache; the new cache reaches further that way (and less
   // the other way, same size), so a steady pan re-renders less often.
+  // The U.S. map is rendered in a worker (render/mapWorker.js) when it can be: every visible registered layer must
+  // say how to rebuild itself there (its `worker` spec, as ext/layers does). Until a render arrives the old cache
+  // stays up, blitted scaled; the first render, and any the worker can't do, run here. ?mapworker=0 turns it off.
+  let mapWorker = /[?&]mapworker=0\b/.test(location.search) ? null : createMapRenderer({
+    base: new URL("data/", location.href).href,
+    files: { world: "world", cities: "cities", resources: "resources" },
+    onResult: applyStatic,
+    onFail(error) {
+      console.warn("map worker: rendering on the main thread from now on", error);
+      mapWorker = null;
+      cache.key = null;
+      requestDraw();
+    },
+  });
+  // A lens as the worker gets it: an id per lens object (an extension may hand over its own), and only its data.
+  const lensKeys = new WeakMap();
+  const lensKeyOf = (lens) => {
+    if (!lens) return "";
+    if (!lensKeys.has(lens)) lensKeys.set(lens, `${lensKeys.n = (lensKeys.n || 0) + 1}:${lens.id ?? ""}`);
+    return lensKeys.get(lens);
+  };
+  const lensData = (lens) => lens && Object.fromEntries(Object.entries(lens).filter(([, v]) => typeof v !== "function"));
+  function workerLayers(s) {
+    const out = [], args = {};
+    for (const l of staticLayers) {
+      if (!layerActive(l, w.grid.R * s)) continue;
+      if (!l.worker?.module) return null; // a layer only the main thread can draw
+      out.push({ id: l.id, z: l.z ?? 0, module: l.worker.module });
+      if (!(l.worker.module in args)) args[l.worker.module] = l.worker.args?.() ?? {};
+    }
+    return { layers: out, args };
+  }
+  function applyStatic({ req, bitmap, hits: placed, ms, timings }) {
+    if (timings) for (const [k, v] of Object.entries(timings)) profiler.task(`U.S. map: ${k}`, v);
+    const t0 = performance.now();
+    const { vp } = req;
+    if (cache.cv.width !== req.W || cache.cv.height !== req.H) {
+      cache.cv.width = req.W;
+      cache.cv.height = req.H;
+    }
+    cctx.setTransform(1, 0, 0, 1, 0, 0);
+    cctx.globalCompositeOperation = "copy";
+    cctx.drawImage(bitmap, 0, 0);
+    cctx.globalCompositeOperation = "source-over";
+    bitmap.close();
+    if (worldLayer) worldLayer.maskInset(cctx, vp);
+    const items = resources?.items || [];
+    cache.hits = { resources: placed.filter((p) => items[p.item]).map((p) => ({ ...p, item: items[p.item] })) };
+    cache.vp = vp;
+    cache.key = req.key;
+    cache.version++;
+    record(perf.static, ms);
+    profiler.count("U.S. map re-renders");
+    profiler.count("U.S. map cache MPx", (req.W * req.H) / 1e6);
+    profiler.task("U.S. map render (worker)", ms);
+    profiler.task("U.S. map apply", performance.now() - t0);
+    requestDraw();
+    if (!cam.moving && !gestureZoom) scheduleWarm();
+  }
+
   function renderStatic(lead = null) {
     const t0 = performance.now();
     const s = cam.scale;
@@ -242,13 +303,26 @@ async function main() {
     const x1 = Math.max(x0 + m, Math.min(v.x1 + m + ox, lim.x1)), y1 = Math.max(y0 + m, Math.min(v.y1 + m + oy, lim.y1));
     const W = Math.ceil((x1 - x0) * s * dpr), H = Math.ceil((y1 - y0) * s * dpr);
     const vp = { x0, y0, x1: x0 + W / (s * dpr), y1: y0 + H / (s * dpr), s, dpr, cssW: W / dpr, cssH: H / dpr };
+    const wl = mapWorker && cache.vp ? workerLayers(s) : null; // queued until the worker has loaded
+    if (wl) {
+      const key = cacheKey();
+      // already asked for: a render at this zoom, with this key, that covers the view
+      const p = mapWorker.pending();
+      if (p && p.key === key && p.vp.s === s && v.x0 >= p.vp.x0 && v.y0 >= p.vp.y0 && v.x1 <= p.vp.x1 && v.y1 <= p.vp.y1) return false;
+      mapWorker.request({
+        key, vp, W, H, lens: lensData(state.lens), lensKey: lensKeyOf(state.lens), band: state.band, showResources: state.showResources,
+        resourceFilter: state.resourceFilter, selectedCityId: state.selectedCity?.id ?? null, ...wl,
+      });
+      return false;
+    }
     if (cache.cv.width !== W || cache.cv.height !== H) {
       cache.cv.width = W;
       cache.cv.height = H;
     }
     const hitsOut = {};
+    const timings = {};
     drawStatic(cctx, vp, w, {
-      lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter, selectedCity: state.selectedCity, hits: hitsOut,
+      timings, lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter, selectedCity: state.selectedCity, hits: hitsOut,
       layers: staticLayers, app,
     });
     if (worldLayer) worldLayer.maskInset(cctx, vp); // the world layer shows around the U.S., not the map's own
@@ -260,6 +334,8 @@ async function main() {
     profiler.count("U.S. map re-renders");
     profiler.count("U.S. map cache MPx", (W * H) / 1e6);
     profiler.task("U.S. map re-render", performance.now() - t0);
+    for (const [k, ms] of Object.entries(timings)) profiler.task(`U.S. map: ${k}`, ms);
+    return true;
   }
 
   // --- sprite warm-up ----------------------------------------------------------------------------------------
@@ -291,7 +367,15 @@ async function main() {
         warm.jobs.push({ x0: cx - hw, x1: cx + hw, y0: y0 + k * sh, y1: y0 + (k + 1) * sh, s, dpr });
       }
     }
-    if (warm.jobs.length) warm.handle = idle(runWarm);
+    if (!warm.jobs.length) return;
+    const wl = mapWorker?.ready ? workerLayers(cam.scale) : null;
+    if (wl) {
+      // the worker renders, so its own sprite caches are the ones to warm
+      mapWorker.warm(warm.jobs, { lensKey: lensKeyOf(state.lens), selectedCityId: state.selectedCity?.id ?? null, ...wl });
+      warm.jobs = [];
+      return;
+    }
+    warm.handle = idle(runWarm);
   }
   function runWarm(deadline) {
     warm.handle = 0;
@@ -342,9 +426,9 @@ async function main() {
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && v && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
-      renderStatic(pan);
+      const rendered = renderStatic(pan); // false: asked of the worker, which warms up after it
       profiler.end("static");
-      if (!settling) scheduleWarm();
+      if (rendered && !settling) scheduleWarm();
     }
 
     const vp = cache.vp;
