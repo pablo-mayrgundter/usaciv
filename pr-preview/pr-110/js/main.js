@@ -156,36 +156,75 @@ async function main() {
     return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null;
   }
 
-  // Hover, selection, highlight and world-space overlays, drawn in map km into a canvas like the cache's, to be
-  // draped on the globe with it (redrawn only when what it shows changes).
-  const ov = { cv: document.createElement("canvas"), version: 0, sig: "", on: false };
+  // Hover, selection, highlight and world-space overlays, drawn in map km into canvases to be draped on the globe
+  // with the U.S. map, each redrawn (and re-uploaded) only when what it shows changes. Two layers: the selected
+  // state, the highlight and world-space overlays cover the cache's box; the hover and the selected city cover only
+  // their own cells' box, so moving the mouse re-uploads a few KB, not a canvas the size of the map.
+  const ov = { cv: document.createElement("canvas"), version: 0, sig: "" };
+  const hov = { cv: document.createElement("canvas"), version: 0, sig: "", box: null };
   let highlightRev = 0;
-  function overlayLayer(vp, alpha) {
-    if (!profiler.runs("overlays")) return null;
-    const worldOv = overlays.filter((o) => o.space !== "screen" && !o.hidden);
-    const any = state.hoverCell >= 0 || state.selectedCity || state.selectedState != null || state.highlight || worldOv.length;
-    if (!any) return null;
-    const sig = `${vp.x0},${vp.y0},${vp.x1},${vp.y1},${vp.s},${vp.dpr}|${state.hoverCell}|${state.selectedCity?.id}|${state.selectedState}|${highlightRev}`;
-    if (sig !== ov.sig || worldOv.length || selectionAnimates()) {
-      ov.sig = sig;
-      profiler.begin("drape.overlays");
-      profiler.count("overlay re-paints");
-      const W = Math.round(vp.cssW * vp.dpr), H = Math.round(vp.cssH * vp.dpr);
-      if (ov.cv.width !== W || ov.cv.height !== H) { ov.cv.width = W; ov.cv.height = H; }
-      const o = ov.cv.getContext("2d");
-      o.setTransform(1, 0, 0, 1, 0, 0);
-      o.clearRect(0, 0, W, H);
-      const k = vp.dpr * vp.s;
-      o.setTransform(k, 0, 0, k, -vp.x0 * k, -vp.y0 * k);
-      // a flat camera over the canvas, for the drawing code that takes one
-      const flat = Object.assign(new Camera(cam.worldW, cam.worldH), { scale: vp.s, w: vp.cssW, h: vp.cssH, x: (vp.x0 + vp.x1) / 2, y: (vp.y0 + vp.y1) / 2 });
-      drawOverlay(o, flat, w, state);
-      if (state.highlight) drawHighlight(o, flat, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
-      if (worldOv.length) drawOverlays(o, flat, worldOv, app, { dpr: vp.dpr });
-      ov.version++;
-      profiler.end("drape.overlays");
-    }
-    return { canvas: ov.cv, version: `o${ov.version}`, box: vp, alpha };
+  // paint into a canvas covering box (map km, at vp's scale and dpr); draw(ctx2d, flatCamera)
+  function paintOverlay(target, box, vp, draw) {
+    const W = Math.max(1, Math.round((box.x1 - box.x0) * vp.s * vp.dpr)), H = Math.max(1, Math.round((box.y1 - box.y0) * vp.s * vp.dpr));
+    if (target.width !== W || target.height !== H) { target.width = W; target.height = H; }
+    const o = target.getContext("2d");
+    o.setTransform(1, 0, 0, 1, 0, 0);
+    o.clearRect(0, 0, W, H);
+    const k = vp.dpr * vp.s;
+    o.setTransform(k, 0, 0, k, -box.x0 * k, -box.y0 * k);
+    // a flat camera over the canvas, for the drawing code that takes one
+    const cssW = W / vp.dpr, cssH = H / vp.dpr;
+    const flat = Object.assign(new Camera(cam.worldW, cam.worldH), { scale: vp.s, w: cssW, h: cssH, x: box.x0 + cssW / vp.s / 2, y: box.y0 + cssH / vp.s / 2 });
+    draw(o, flat);
+    profiler.count("overlay re-paints");
+    profiler.count("overlay re-paint MPx", (W * H) / 1e6);
+  }
+  function overlayLayers(vp, alpha) {
+    if (!profiler.runs("overlays")) return [];
+    profiler.begin("drape.overlays");
+    const out = [];
+    // world-space overlays, less those that say they draw nothing (sig() null); without a sig(), every frame changes
+    let changing = false;
+    const worldOv = overlays.filter((o) => {
+      if (o.space === "screen" || o.hidden) return false;
+      if (typeof o.sig !== "function") return (changing = true);
+      return o.sig() != null;
+    });
+    if (state.selectedState != null || state.highlight || worldOv.length) {
+      const ovSig = worldOv.map((o) => (typeof o.sig === "function" ? `${o.id}:${o.sig()}` : o.id)).join(";");
+      const sig = `${vp.x0},${vp.y0},${vp.x1},${vp.y1},${vp.s},${vp.dpr}|${state.selectedState}|${highlightRev}|${ovSig}`;
+      if (sig !== ov.sig || changing || selectionAnimates()) {
+        ov.sig = sig;
+        paintOverlay(ov.cv, vp, vp, (o, flat) => {
+          drawOverlay(o, flat, w, { ...state, hoverCell: -1, selectedCity: null });
+          if (state.highlight) drawHighlight(o, flat, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
+          if (worldOv.length) drawOverlays(o, flat, worldOv, app, { dpr: vp.dpr });
+        });
+        ov.version++;
+      }
+      out.push({ canvas: ov.cv, version: `o${ov.version}`, box: vp, alpha });
+    } else out.push(null);
+    const cells = [state.hoverCell, state.selectedCity?.cell].filter((i) => i != null && i >= 0);
+    if (cells.length) {
+      const sig = `${vp.s},${vp.dpr}|${cells.join(",")}`;
+      if (sig !== hov.sig) {
+        hov.sig = sig;
+        const g = w.grid, pad = g.R * 1.3 + 8 / vp.s;
+        const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+        for (const i of cells) {
+          const x = g.cx(i), y = g.cy(i);
+          b.x0 = Math.min(b.x0, x - pad); b.y0 = Math.min(b.y0, y - pad);
+          b.x1 = Math.max(b.x1, x + pad); b.y1 = Math.max(b.y1, y + pad);
+        }
+        hov.box = b;
+        paintOverlay(hov.cv, b, vp, (o, flat) => drawOverlay(o, flat, w, { ...state, selectedState: null, highlight: null }, 0));
+        hov.version++;
+      }
+      // a few cells: a coarse mesh is enough
+      out.push({ canvas: hov.cv, version: `h${hov.version}`, box: hov.box, alpha, n: 6 });
+    } else out.push(null);
+    profiler.end("drape.overlays");
+    return out;
   }
 
   // lead: [-1|0|1, -1|0|1], the direction a pan ran off the cache; the new cache reaches further that way (and less
@@ -228,7 +267,7 @@ async function main() {
   // view settles, idle time paints them for the next zoom step in and out, a strip at a time, so a wheel notch or a
   // +/- key lands on warm caches. Any camera move, lens or toggle change abandons the remaining work.
   const WARM_STEPS = [1.25, 0.8]; // ~one wheel notch (e^±0.22) and one sprite bucket (2^±0.25) in, then out
-  const WARM_STRIPS = 6;
+  const WARM_STRIPS = 12; // strips per zoom step: each is one idle slot, kept short so it never stalls input
   const warm = { cv: null, ctx: null, handle: 0, jobs: [], sig: "" };
   const idle = typeof requestIdleCallback === "function"
     ? (fn) => requestIdleCallback(fn, { timeout: 2000 })
@@ -325,8 +364,8 @@ async function main() {
     if (draped) {
       // the U.S. map and its overlays, draped on the globe
       if (hexA > 0.02 && v && profiler.begin("drape")) {
-        const ovl = overlayLayer(vp, hexA);
-        worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.cv, version: cache.version, box: vp, alpha: hexA }, ovl]);
+        const ovl = overlayLayers(vp, hexA);
+        worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.cv, version: cache.version, box: vp, alpha: hexA }, ...ovl]);
       }
       profiler.end("drape");
     } else if (hexA > 0) {
@@ -1311,8 +1350,11 @@ async function main() {
     // drawing
     requestDraw,
     invalidate() { cache.key = null; invalidateHighlight(); requestDraw(); },
+    // {id, z, space: "world" | "screen", draw(ctx, cam), sig?()}. On the globe a world-space overlay is painted into a
+    // layer draped over it; sig() (a string that changes when the drawing does, or null when it draws nothing) lets
+    // that layer be re-painted only on a change. Without sig() it is re-painted every frame.
     registerOverlay(o) {
-      if (!o || typeof o.draw !== "function") throw new Error("registerOverlay({id, z, space, draw})");
+      if (!o || typeof o.draw !== "function") throw new Error("registerOverlay({id, z, space, draw, sig?})");
       const k = overlays.findIndex((x) => x.id === o.id && o.id != null);
       if (k >= 0) overlays.splice(k, 1);
       overlays.push(o);

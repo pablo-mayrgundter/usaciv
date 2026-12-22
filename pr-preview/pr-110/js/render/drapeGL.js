@@ -113,9 +113,9 @@ export function createDrapeGL() {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     }
     const b = layer.box;
-    const boxKey = `${b.x0},${b.y0},${b.x1},${b.y1}`;
+    const boxKey = `${b.x0},${b.y0},${b.x1},${b.y1},${layer.n}`;
     if (s.boxKey !== boxKey) {
-      const { v, idx } = drapeMesh(b, layer.toXYZ);
+      const { v, idx } = drapeMesh(b, layer.toXYZ, layer.n || undefined);
       gl.bindBuffer(gl.ARRAY_BUFFER, s.vbuf);
       gl.bufferData(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.ibuf);

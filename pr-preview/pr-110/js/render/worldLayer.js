@@ -106,6 +106,20 @@ function densify(r) {
 // Countries with a detailed map draped on the globe (today the U.S. hex map); the country panel says so.
 export const DEFAULT_INSETS = { USA: { lon: -96, lat: 37.5 } };
 
+// A ring set's bounding cap on the sphere: its centre (unit xyz) and angular radius r.
+export function capOf(qs) {
+  let x = 0, y = 0, z = 0;
+  for (const q of qs) for (let k = 0; k < q.length; k += 5) { x += q[k]; y += q[k + 1]; z += q[k + 2]; }
+  const l = Math.hypot(x, y, z);
+  if (l < 1e-9) return Object.assign([1, 0, 0], { r: Math.PI }); // spread over the whole sphere
+  const c = Object.assign([x / l, y / l, z / l], { r: 0 });
+  for (const q of qs) for (let k = 0; k < q.length; k += 5) c.r = Math.max(c.r, angleBetween(c, [q[k], q[k + 1], q[k + 2]]));
+  return c;
+}
+export function angleBetween(a, b) {
+  return Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
+}
+
 export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = true } = {}) {
   const countries = (data?.countries || []).map((c) => ({
     ...c,
@@ -132,6 +146,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       return { q, seam };
     });
     c.focus = c.label && c.label[0] != null ? c.label : [c.rings[0][0], c.rings[0][1]];
+    c.cap = capOf(c.v.map((r) => r.q));
   }
   const byIso = new Map(countries.map((c) => [c.iso3, c]));
   let selected = "USA";
@@ -268,13 +283,18 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       maskPaths.set(iso3, path);
     }
     const W = g.canvas.width, H = g.canvas.height;
+    // The mask is blurred, so it is drawn small (its blur ~3 px there) and stretched over the map: blurring a canvas
+    // the size of the map took longer than drawing the map.
+    const blur = Math.min(24, Math.max(0.5, MASK_BLUR_KM * vp.s * vp.dpr));
+    const f = Math.min(1, Math.max(1 / 8, 3 / blur));
+    const mw = Math.max(1, Math.ceil(W * f)), mh = Math.max(1, Math.ceil(H * f));
     maskCv ||= document.createElement("canvas");
-    if (maskCv.width !== W || maskCv.height !== H) { maskCv.width = W; maskCv.height = H; }
+    if (maskCv.width !== mw || maskCv.height !== mh) { maskCv.width = mw; maskCv.height = mh; }
     const m = maskCv.getContext("2d");
-    const sc = vp.s * vp.dpr;
+    const sc = vp.s * vp.dpr * f;
     m.setTransform(1, 0, 0, 1, 0, 0);
-    m.clearRect(0, 0, W, H);
-    m.filter = `blur(${Math.min(24, Math.max(0.5, MASK_BLUR_KM * sc)).toFixed(1)}px)`;
+    m.clearRect(0, 0, mw, mh);
+    m.filter = `blur(${(blur * f).toFixed(2)}px)`;
     m.setTransform(sc, 0, 0, sc, -vp.x0 * sc, -vp.y0 * sc);
     m.fillStyle = m.strokeStyle = "#000";
     m.lineJoin = "round";
@@ -285,7 +305,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     g.save();
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalCompositeOperation = "destination-in";
-    g.drawImage(maskCv, 0, 0);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = "high";
+    g.drawImage(maskCv, 0, 0, mw / f, mh / f);
     g.restore();
   }
 
@@ -368,7 +390,11 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     const project = frameProjection(b, cam);
     const tmp = new Float64Array(2);
     const cs = [];
+    // Zoomed in, only what is near the view's centre can be on screen: skip the rest before projecting it.
+    const cv = b.cv || toXYZ(b.g[0], b.g[1]);
+    const reach = viewReach(b);
     for (const c of countries) {
+      if (reach < Math.PI && angleBetween(cv, c.cap) > reach + c.cap.r) continue;
       const fill = new Path2D(), edge = new Path2D();
       let front = false;
       const rings = c.v.map(({ q, seam }) => {
@@ -400,8 +426,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       const pts = new Float64Array(14);
       const ctr = new Float64Array(2);
       const paths = !terraceGL();
+      const cosReach = Math.cos(Math.min(Math.PI / 2, reach + 0.03));
       for (const cell of grid.cells) {
-        if (dot(cell.p, 0, b) < 0.02) continue; // the far side (and, zoomed in, it is off screen anyway)
+        if (dot(cell.p, 0, b) < Math.max(0.02, cosReach)) continue; // the far side, and (zoomed in) off screen
         project(cell.p, 0, ctr, 0);
         centres.push(cell, ctr[0], ctr[1]);
         if (!paths) continue;
@@ -427,6 +454,15 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     cache = { key: cacheKey(b), b, countries: cs, terr };
   }
 
+  // The arc (radians) from the view's centre beyond which nothing is on screen (π: no limit). A point θ away shows
+  // about R·sinθ from the centre, foreshortened by the tilt at most by cos(tilt), and the view's corner is halfDiag away.
+  // Rounded up to a step, so it can key the cache.
+  function viewReach(b) {
+    const halfDiag = Math.hypot(b.w, b.h) / 2 / b.scale / R_EARTH_KM / Math.cos(b.tilt || 0);
+    if (!(halfDiag < 0.95)) return Math.PI;
+    return Math.min(Math.PI, Math.ceil((Math.asin(halfDiag) + (b.tilt || 0) + 0.05) * 40) / 40);
+  }
+
   // depth of an xyz point (q at k) toward the globe centre g
   function dot(q, k, b) {
     const cv = b.cv || toXYZ(b.g[0], b.g[1]);
@@ -438,7 +474,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     const d = project([x, y, z, ax, ay], 0, out, 0);
     return [out[0], out[1], d];
   }
-  const cacheKey = (b) => `${b.g[0].toFixed(5)},${b.g[1].toFixed(5)},${(b.tilt || 0).toFixed(4)}|${grid ? 1 : 0}`;
+  const cacheKey = (b) => `${b.g[0].toFixed(5)},${b.g[1].toFixed(5)},${(b.tilt || 0).toFixed(4)}|${grid ? 1 : 0}|${viewReach(b)}`;
   // The layer's own 2D geometry is in km around the camera centre, on a flat screen: not through cam.proj.
   const scr = (cam, x, y) => [(x - cam.x) * cam.scale + cam.w / 2, (y - cam.y) * cam.scale + cam.h / 2];
   const wld = (cam, sx, sy) => [(sx - cam.w / 2) / cam.scale + cam.x, (sy - cam.h / 2) / cam.scale + cam.y];
@@ -649,11 +685,34 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     const idle = typeof requestIdleCallback === "function" ? requestIdleCallback : (fn) => setTimeout(fn, 200);
     const mine = fine;
     let f = 0;
+    // each face: its cells, then (in the next idle slot) its GL buffers, so a pan that brings it into view is free
+    const prepared = new Set();
+    // the next face to upload: the nearest to the view's centre
+    const nearest = () => {
+      const c = lastBlend ? toXYZ(lastBlend.g[0], lastBlend.g[1]) : [1, 0, 0];
+      let best = -1, bd = -Infinity;
+      for (let k = 0; k < 20; k++) {
+        if (prepared.has(k)) continue;
+        const fc = faceCentre(k);
+        const d = fc[0] * c[0] + fc[1] * c[1] + fc[2] * c[2];
+        if (d > bd) { bd = d; best = k; }
+      }
+      return best;
+    };
     const next = () => {
       if (fine !== mine) return;
       while (f < 20 && fine.faces.has(f)) f++;
-      if (f >= 20) return;
-      perf.time("fine face build (idle)", () => buildFace(f));
+      if (f < 20) {
+        perf.time("fine face build (idle)", () => buildFace(f));
+        idle(next);
+        return;
+      }
+      // all faces built; prepare GL buffers for the ones not yet uploaded, a face per idle slot (up to the GL cache size)
+      const gl = prepared.size < 10 && ensureFineGL();
+      if (!gl) return;
+      const k = nearest();
+      prepared.add(k);
+      perf.time("fine face upload (idle)", () => gl.prepare(k, fine.faces.get(k)));
       idle(next);
     };
     idle(next);
@@ -679,32 +738,37 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (key !== fine.key) {
       for (const f of faces) if (!fine.faces.has(f)) perf.time("fine face build (in frame)", () => buildFace(f));
       fine.key = key;
-      fine.cells = faces.flatMap((f) => fine.faces.get(f));
+      fine.list = faces;
+      fine.cells = faces.flatMap((f) => fine.faces.get(f)); // for cellAt
       fine.dirty = true;
     }
-    return fine.cells;
+    return fine.list;
   }
   // How far the fine level has faded in (0 … 1), from the coarse cells' size on screen.
   const fineAlpha = (cam) => (fine && grid ? smooth(FINE_FROM_PX, FINE_TO_PX, grid.R * cam.scale) : 0);
   let glFine = null, glFineTried = false;
-  function fineGL(cells) {
-    if (!webgl) return null;
+  function ensureFineGL() {
+    if (!webgl || !fine) return null;
     if (!glFineTried) {
       glFineTried = true;
       try {
-        glFine = perf.time("fine mesh build", () => createTerraceGL(cells, fineLevelOf, fineOwnerOf));
+        glFine = createTerraceGL([], fineLevelOf, fineOwnerOf);
         if (glFine) perf.addContext("fine", glFine.gl);
-        fine.dirty = false;
       } catch (err) {
         glFine = null;
       }
     }
     if (glFine?.lost) glFine = null;
-    if (glFine && fine.dirty) {
-      perf.time("fine mesh rebuild", () => glFine.setMesh(cells, fineLevelOf, fineOwnerOf));
+    return glFine;
+  }
+  // The fine level's GL, drawing the faces in view (each face's buffers are built once, then kept).
+  function fineGL(faces) {
+    const g = ensureFineGL();
+    if (g && fine.dirty) {
+      perf.time("fine faces set", () => g.setChunks(faces.map((f) => ({ key: f, cells: fine.faces.get(f) }))));
       fine.dirty = false;
     }
-    return glFine;
+    return g;
   }
 
   // Country names, the most prominent first (Natural Earth LABELRANK), more as you zoom in; no two overlap.
