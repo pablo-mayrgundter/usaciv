@@ -6,12 +6,15 @@
 // in:  {type: "init", base, files: {world, cities, resources}}         base: the data folder's URL
 //      {type: "render", id, vp, W, H, lens?, lensKey, band, showResources, resourceFilter, selectedCityId,
 //       layers: [{id, z, module}], args: {module: args}}               lens: sent when lensKey changes
+//      {type: "mask", rings}                                          the U.S. outline (insetMask.js), for renders with mask
 //      {type: "warm", jobs: [vp, …], lensKey, selectedCityId, layers, args}   paint sprites for these views, in turn
 // out: {type: "ready"} | {type: "failed", error}
-//      {type: "result", id, bitmap, hits: [{item: index into resources.items, x, y, r}], ms}
+//      {type: "result", id, bitmap, hits: [{item: index into resources.items, x, y, r}], ms, timings, masked}
+//                                     masked: the mask asked for is applied (false: this canvas can't blur; main does it)
 //      {type: "error", id, error}                                     this render failed (the main thread renders it)
 import { prepareWorld, applyLens } from "../world.js";
 import { drawStatic, warmSprites } from "./map.js";
+import { insetPath, applyInsetMask } from "./insetMask.js";
 
 let w = null, itemIndex = null, citiesById = null, base = "";
 let lensKey = null, lens = null, bandKey = "";
@@ -19,6 +22,17 @@ const modules = new Map(); // module URL → Promise<{layers: Map(id → layer),
 let canvas = null, ctx = null;
 let warmCanvas = null, warmCtx = null;
 let chain = Promise.resolve();
+let maskPath = null;
+// OffscreenCanvas 2D filters (the mask's blur) are missing in some browsers.
+const canBlur = (() => {
+  try {
+    const g = new OffscreenCanvas(1, 1).getContext("2d");
+    g.filter = "blur(1px)";
+    return g.filter === "blur(1px)";
+  } catch {
+    return false;
+  }
+})();
 let warmJobs = [], warmTimer = 0;
 
 const post = (msg, transfer) => self.postMessage(msg, transfer || []);
@@ -97,11 +111,18 @@ async function render(m) {
     timings, lens, showResources: m.showResources, resourceFilter: m.resourceFilter, selectedCity: citiesById.get(m.selectedCityId) || null,
     hits, layers, app: null,
   });
+  let masked = false;
+  if (m.mask && maskPath && canBlur) {
+    const tM = performance.now();
+    applyInsetMask(ctx, m.vp, maskPath);
+    masked = true;
+    timings.mask = performance.now() - tM;
+  }
   const tD = performance.now();
   const bitmap = canvas.transferToImageBitmap();
   timings.raster = performance.now() - tD; // the canvas rasterises its recorded drawing here
   const out = (hits.resources || []).map((p) => ({ item: itemIndex.get(p.item) ?? -1, x: p.x, y: p.y, r: p.r }));
-  post({ type: "result", id: m.id, bitmap, hits: out, ms: performance.now() - t0, timings }, [bitmap]);
+  post({ type: "result", id: m.id, bitmap, hits: out, ms: performance.now() - t0, timings, masked }, [bitmap]);
 }
 
 // Sprite warm-up, one view per task, between renders (a render drops the rest).
@@ -125,6 +146,8 @@ self.onmessage = ({ data: m }) => {
   } else if (m.type === "render") {
     warmJobs = [];
     chain = chain.then(() => render(m)).catch((err) => post({ type: "error", id: m.id, error: String(err?.stack || err) }));
+  } else if (m.type === "mask") {
+    maskPath = m.rings ? insetPath(m.rings) : null;
   } else if (m.type === "warm") {
     warmJobs = m.jobs.slice(); // with the last render's lens
     if (!warmTimer) warmTimer = setTimeout(() => warmNext(m), 0);
