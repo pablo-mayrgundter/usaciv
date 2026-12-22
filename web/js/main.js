@@ -145,6 +145,16 @@ async function main() {
   const BACKDROP_S = 0.5, BACKDROP_PAD = 60; // px per km; km around the map
   const backdrop = { img: null, vp: null, key: null, version: 0 };
   const backdropKey = () => `${lensKeyOf(state.lens)}|${state.band ? state.band.join(",") : ""}|${state.selectedCity?.id ?? ""}|${layersSig()}`;
+  // Every render's raster holds up the page's frames, so while the view moves the backdrop stands in for most of them:
+  // up to BACKDROP_MAX_S px per km it does alone, closer in a render comes at most every MOVING_MS.
+  const BACKDROP_MAX_S = 1.2, MOVING_MS = 500;
+  let lastMovingRender = -Infinity;
+  function backdropStandsIn() {
+    if (!backdrop.img || backdrop.key !== backdropKey()) return false;
+    if (cam.scale <= BACKDROP_MAX_S || performance.now() - lastMovingRender < MOVING_MS) return true;
+    lastMovingRender = performance.now();
+    return false;
+  }
   function requestBackdrop() {
     if (!mapWorker || !worldLayer) return;
     const key = backdropKey();
@@ -493,7 +503,7 @@ async function main() {
     // dragging, too, counts for the resolution (a low one while the view moves, full once it stops)
     const interacting = settling || dragging;
     const want = !hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || (!interacting && c.dpr < dpr) || ratio > 2);
-    if (want && (!c || profiler.runs("static"))) {
+    if (want && (!c || profiler.runs("static")) && !(settling && c && backdropStandsIn())) {
       profiler.begin("static");
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && v && cam.scale === c.s && !gestureZoom
