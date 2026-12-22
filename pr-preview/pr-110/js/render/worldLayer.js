@@ -22,6 +22,7 @@
 //   layer.setFineGrid(worldgrid-180.json)      the fine level: fades in as you zoom in, built per face in view
 //   layer.select(iso3) / layer.selected        the selected country (outline, panel, permalink)
 //   layer.maskInset(g, vp)                     keep the U.S. map's cache canvas to the U.S. and its coast
+//   layer.insetRings() → [Float32Array x, y …]  that outline, in map km (render/insetMask.js)
 //   layer.focusOf(iso3) → [x, y] | null        a country's label point in map km
 //   layer.worldBox, layer.fitScale(w, h)       for the camera: the world in map km; the scale that fits the globe
 //   layer.panMap(x, y, dxKm, dyKm) → [x, y]    camera.panMap: a pan turns the globe relative to the view
@@ -36,10 +37,10 @@ import { perf } from "../perf/perf.js";
 import { faceCentre } from "../geo/geodesicFace.js";
 import { LEVEL_FILLS, cellGeometry, cellFill, createFineBuilder } from "./fineMesh.js";
 import { createFineHost } from "./fineWorker.js";
+import { insetPath, applyInsetMask } from "./insetMask.js";
 
 // The detailed map fades in between these zooms (× the home view's scale, which fits the U.S.).
 const INSET_TO = 0.5, HEX_FULL = 0.8;
-const MASK_KM = 28, MASK_BLUR_KM = 12; // the detailed map shows within this of its country's outline, edge softened
 
 const FILLS = ["#cdbd8f", "#b9c28f", "#d3b690", "#a8b98e", "#c6a98a", "#bfb486", "#d6c79c"]; // by MAPCOLOR7
 const BORDER = "rgba(70, 52, 30, 0.55)";
@@ -264,46 +265,24 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
   // Keep an inset's detailed map (drawn into g, a canvas covering map-km box vp at vp.s px/km × vp.dpr) to its own
   // country and a little coast around it; the edge is soft, and beyond it the world layer shows. The map's own
   // drawing of the neighbours (in the U.S. map, Canada and Mexico greyed out) is never seen.
-  let maskCv = null, maskPaths = new Map();
-  function maskInset(g, vp, iso3 = "USA") {
+  const maskPaths = new Map();
+  // The country's outline in map km, as rings of x, y (for the map renderer's worker too).
+  function insetRings(iso3 = "USA") {
     const c = byIso.get(iso3);
-    if (!c || typeof document === "undefined") return;
-    let path = maskPaths.get(iso3);
-    if (!path) {
-      path = new Path2D();
-      for (const { q } of c.v) {
-        for (let k = 0; k < q.length; k += 5) (k ? path.lineTo : path.moveTo).call(path, q[k + 3], q[k + 4]);
-        path.closePath();
-      }
-      maskPaths.set(iso3, path);
+    if (!c) return null;
+    return c.v.map(({ q }) => {
+      const r = new Float32Array((q.length / 5) * 2);
+      for (let k = 0, j = 0; k < q.length; k += 5, j += 2) { r[j] = q[k + 3]; r[j + 1] = q[k + 4]; }
+      return r;
+    });
+  }
+  function maskInset(g, vp, iso3 = "USA") {
+    if (!maskPaths.has(iso3)) {
+      const rings = insetRings(iso3);
+      if (!rings) return;
+      maskPaths.set(iso3, insetPath(rings));
     }
-    const W = g.canvas.width, H = g.canvas.height;
-    // The mask is blurred, so it is drawn small (its blur ~3 px there) and stretched over the map: blurring a canvas
-    // the size of the map took longer than drawing the map.
-    const blur = Math.min(24, Math.max(0.5, MASK_BLUR_KM * vp.s * vp.dpr));
-    const f = Math.min(1, Math.max(1 / 8, 3 / blur));
-    const mw = Math.max(1, Math.ceil(W * f)), mh = Math.max(1, Math.ceil(H * f));
-    maskCv ||= document.createElement("canvas");
-    if (maskCv.width !== mw || maskCv.height !== mh) { maskCv.width = mw; maskCv.height = mh; }
-    const m = maskCv.getContext("2d");
-    const sc = vp.s * vp.dpr * f;
-    m.setTransform(1, 0, 0, 1, 0, 0);
-    m.clearRect(0, 0, mw, mh);
-    m.filter = `blur(${(blur * f).toFixed(2)}px)`;
-    m.setTransform(sc, 0, 0, sc, -vp.x0 * sc, -vp.y0 * sc);
-    m.fillStyle = m.strokeStyle = "#000";
-    m.lineJoin = "round";
-    m.lineWidth = 2 * MASK_KM;
-    m.fill(path, "evenodd");
-    m.stroke(path);
-    m.filter = "none";
-    g.save();
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.globalCompositeOperation = "destination-in";
-    g.imageSmoothingEnabled = true;
-    g.imageSmoothingQuality = "high";
-    g.drawImage(maskCv, 0, 0, mw / f, mh / f);
-    g.restore();
+    applyInsetMask(g, vp, maskPaths.get(iso3));
   }
 
   // The detailed maps' opacity at a scale (home = the scale that fits the U.S.).
@@ -913,6 +892,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     get selected() { return selected; },
     hasInset: (iso3) => !!insets[iso3],
     maskInset,
+    insetRings,
     setFineGrid,
     // for the profiler's snapshot
     stats: () => ({

@@ -6,8 +6,9 @@
 //     renderer.request(req)          req: {key, vp, W, H, lens, lensKey, band, showResources, resourceFilter,
 //                                    selectedCityId, layers: [{id, z, module}], args}; replaces any queued one
 //     renderer.pending()             the request in flight or queued (null: none)
+//     renderer.setMask(rings)        the U.S. outline the renders with req.mask are masked to (insetMask.js)
 //     renderer.warm(jobs, req)       paint sprites for these views in the worker, after any render
-//   onResult({req, bitmap, hits, ms}); onFail(error, req?) once the worker can't render (the caller renders itself)
+//   onResult({req, bitmap, hits, ms, timings, masked}); onFail(error, req?) once the worker can't render (the caller renders itself)
 export function createMapRenderer({ base, files, onResult, onFail }) {
   if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") return null;
   let worker;
@@ -50,7 +51,7 @@ export function createMapRenderer({ base, files, onResult, onFail }) {
     } else if (m.type === "result") {
       const req = inflight;
       inflight = null;
-      onResult({ req, bitmap: m.bitmap, hits: m.hits, ms: m.ms, timings: m.timings });
+      onResult({ req, bitmap: m.bitmap, hits: m.hits, ms: m.ms, timings: m.timings, masked: m.masked });
       flush();
     } else if (m.type === "error") {
       const req = inflight;
@@ -66,6 +67,9 @@ export function createMapRenderer({ base, files, onResult, onFail }) {
     flush();
   };
   r.pending = () => next || inflight;
+  r.setMask = (rings) => {
+    if (!dead) worker.postMessage({ type: "mask", rings });
+  };
   r.warm = (jobs, req) => {
     if (dead || !r.ready || req.lensKey !== sentLensKey) return; // the worker's lens is another: skip
     try {

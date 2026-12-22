@@ -107,7 +107,7 @@ async function main() {
     draped: !!cam.proj,
     lens: state.lens?.id ?? null,
     selected: { country: worldLayer?.selected ?? null, state: state.selectedState, city: state.selectedCity?.id ?? null },
-    cache: cache.vp ? { w: cache.cv.width, h: cache.cv.height, mpx: Number((cache.cv.width * cache.cv.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off" } : null,
+    cache: cache.vp ? { w: cache.img.width, h: cache.img.height, mpx: Number((cache.img.width * cache.img.height / 1e6).toFixed(2)), resourceIcons: cache.hits.resources.length, worker: mapWorker ? (mapWorker.ready ? "on" : "loading") : "off" } : null,
     canvas: { w: canvas.width, h: canvas.height },
     overlays: overlays.length,
     world: worldLayer?.stats?.() ?? null,
@@ -132,6 +132,12 @@ async function main() {
   // plus a margin. Panning blits it; zooming blits it scaled and re-renders once the camera settles.
   const cache = { cv: document.createElement("canvas"), key: null, vp: null, hits: { resources: [] }, version: 0 };
   const cctx = cache.cv.getContext("2d");
+  // What is drawn: the cache canvas, or the map worker's ImageBitmap as it came (closed once replaced).
+  cache.img = cache.cv;
+  function setCacheImage(img) {
+    if (cache.img !== img && cache.img !== cache.cv) cache.img.close();
+    cache.img = img;
+  }
   // Each registered layer's id, visibility and own sig() are part of the key, so toggling or restyling a layer
   // re-renders the cache (and nothing else does).
   const layersSig = () => staticLayers.map((l) => {
@@ -262,20 +268,27 @@ async function main() {
     }
     return { layers: out, args };
   }
-  function applyStatic({ req, bitmap, hits: placed, ms, timings }) {
+  function applyStatic({ req, bitmap, hits: placed, ms, timings, masked }) {
     if (timings) for (const [k, v] of Object.entries(timings)) profiler.task(`U.S. map: ${k}`, v);
     const t0 = performance.now();
     const { vp } = req;
-    if (cache.cv.width !== req.W || cache.cv.height !== req.H) {
-      cache.cv.width = req.W;
-      cache.cv.height = req.H;
+    if (masked || !worldLayer) {
+      // as it is: the drape uploads the bitmap straight to its texture, the flat view blits it
+      setCacheImage(bitmap);
+    } else {
+      // this worker couldn't mask it (no 2D filters there): mask it here
+      if (cache.cv.width !== req.W || cache.cv.height !== req.H) {
+        cache.cv.width = req.W;
+        cache.cv.height = req.H;
+      }
+      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.globalCompositeOperation = "copy";
+      cctx.drawImage(bitmap, 0, 0);
+      cctx.globalCompositeOperation = "source-over";
+      bitmap.close();
+      worldLayer.maskInset(cctx, vp);
+      setCacheImage(cache.cv);
     }
-    cctx.setTransform(1, 0, 0, 1, 0, 0);
-    cctx.globalCompositeOperation = "copy";
-    cctx.drawImage(bitmap, 0, 0);
-    cctx.globalCompositeOperation = "source-over";
-    bitmap.close();
-    if (worldLayer) worldLayer.maskInset(cctx, vp);
     const items = resources?.items || [];
     cache.hits = { resources: placed.filter((p) => items[p.item]).map((p) => ({ ...p, item: items[p.item] })) };
     cache.vp = vp;
@@ -311,7 +324,7 @@ async function main() {
       if (p && p.key === key && p.vp.s === s && v.x0 >= p.vp.x0 && v.y0 >= p.vp.y0 && v.x1 <= p.vp.x1 && v.y1 <= p.vp.y1) return false;
       mapWorker.request({
         key, vp, W, H, lens: lensData(state.lens), lensKey: lensKeyOf(state.lens), band: state.band, showResources: state.showResources,
-        resourceFilter: state.resourceFilter, selectedCityId: state.selectedCity?.id ?? null, ...wl,
+        resourceFilter: state.resourceFilter, selectedCityId: state.selectedCity?.id ?? null, mask: !!worldLayer, ...wl,
       });
       return false;
     }
@@ -326,6 +339,7 @@ async function main() {
       layers: staticLayers, app,
     });
     if (worldLayer) worldLayer.maskInset(cctx, vp); // the world layer shows around the U.S., not the map's own
+    setCacheImage(cache.cv);
     cache.hits = { resources: hitsOut.resources || [] };
     cache.vp = vp;
     cache.key = cacheKey();
@@ -449,7 +463,7 @@ async function main() {
       // the U.S. map and its overlays, draped on the globe
       if (hexA > 0.02 && v && profiler.begin("drape")) {
         const ovl = overlayLayers(vp, hexA);
-        worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.cv, version: cache.version, box: vp, alpha: hexA }, ...ovl]);
+        worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.img, version: cache.version, box: vp, alpha: hexA }, ...ovl]);
       }
       profiler.end("drape");
     } else if (hexA > 0) {
@@ -463,7 +477,7 @@ async function main() {
         ctx.clip();
       }
       ctx.globalAlpha = hexA;
-      ctx.drawImage(cache.cv, dx, dy, vp.cssW * k, vp.cssH * k);
+      ctx.drawImage(cache.img, dx, dy, vp.cssW * k, vp.cssH * k);
       ctx.restore();
     }
     if (hexA <= 0.02) {
@@ -1555,6 +1569,7 @@ async function main() {
     // with WebGL the U.S. map is draped on the globe, and the camera projects through it
     if (worldLayer.drawDrape && worldLayer.canDrape?.()) cam.proj = worldLayer.camProj;
     cache.key = null; // re-render the U.S. map, masked to the U.S. now that the world shows around it
+    mapWorker?.setMask(worldLayer.insetRings());
     const cpEl = document.getElementById("country-panel");
     if (cpEl) {
       countryPanel = createCountryPanel({
