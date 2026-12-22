@@ -38,19 +38,20 @@ uniform vec2 u_cam;      // camera centre, map km
 uniform vec2 u_size;     // css px
 uniform vec2 u_px;       // screen offset, css px (to thicken lines)
 uniform float u_scale;   // px per km
-uniform float u_t, u_full, u_R, u_radial, u_flat;
+uniform float u_t, u_R, u_radial, u_flat;
+uniform vec3 u_ic;       // the inset's centre: the blend into its projection reaches out from here
 uniform vec2 u_near;     // cos of the blend's far and near reach
 varying vec3 v_c;
 varying float v_d;
 void main() {
   float r = 1.0 + a_l * u_radial;
-  float d = dot(a_p, u_c);
+  float d = dot(a_p, u_ic);
   float dv = dot(a_p, u_cv);
   float u = u_R * r * dot(a_p, u_e), v = u_R * (r * dot(a_p, u_up) - u_s);
   // (no horizon clamp, unlike the 2D polygons: a triangle across the horizon keeps its shape, and the pixels past
   // the horizon are discarded)
   vec2 o = vec2(u * u_rot.x - v * u_rot.y, -u * u_rot.y - v * u_rot.x); // from the camera centre, km, y down
-  float tv = u_full > 0.5 ? 1.0 : u_t * smoothstep(u_near.x, u_near.y, d);
+  float tv = u_t * smoothstep(u_near.x, u_near.y, d);
   vec2 m = mix(o, a_a - u_cam, tv);
   vec2 px = m * u_scale + u_px;
   gl_Position = vec4(px.x / (u_size.x * 0.5), -px.y / (u_size.y * 0.5), -mix(r * dv, 1.0 + a_l * 0.01, tv) * 0.45, 1.0);
@@ -64,7 +65,7 @@ void main() {
     float lam = max(0.0, dot(ns, normalize(vec3(-0.45, 0.55, 0.7))));
     v_c = a_c * min(1.06, 0.6 + 0.5 * lam);
   }
-  v_d = u_full > 0.5 ? 1.0 : dv;
+  v_d = tv > 0.5 ? 1.0 : dv;
 }`;
 
 const FS = `
@@ -198,7 +199,7 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
   };
   const attrs = [["a_p", 3, 0], ["a_l", 1, 3], ["a_a", 2, 4], ["a_c", 3, 6], ["a_n", 3, 9]].map(([n, s, o]) => [gl.getAttribLocation(prog, n), s, o]);
   const U = {};
-  for (const name of ["u_c", "u_e", "u_up", "u_cv", "u_s", "u_rot", "u_cam", "u_size", "u_px", "u_scale", "u_t", "u_full", "u_R", "u_radial", "u_flat", "u_near"]) {
+  for (const name of ["u_c", "u_e", "u_up", "u_cv", "u_s", "u_rot", "u_cam", "u_size", "u_px", "u_scale", "u_t", "u_ic", "u_R", "u_radial", "u_flat", "u_near"]) {
     U[name] = gl.getUniformLocation(prog, name);
   }
   const api = { lost: false, canvas, vertices: 0 };
@@ -257,7 +258,7 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
     gl.uniform2f(U.u_px, 0, 0);
     gl.uniform1f(U.u_scale, view.scale);
     gl.uniform1f(U.u_t, view.t);
-    gl.uniform1f(U.u_full, view.full ? 1 : 0);
+    gl.uniform3fv(U.u_ic, view.ic);
     gl.uniform1f(U.u_R, view.R);
     gl.uniform1f(U.u_radial, view.radial);
     gl.uniform2f(U.u_near, view.cosFar, view.cosNear);
