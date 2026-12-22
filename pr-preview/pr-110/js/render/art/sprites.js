@@ -24,6 +24,16 @@ const BUDGET_PX = 24e6; // ~96 MB of RGBA at most
 const cache = new Map(); // key → sprite; Map order = recency (re-inserted on use)
 const stats = { count: 0, pixels: 0, hits: 0, misses: 0, painted: 0 };
 
+// Freezing: with it on (the map worker's software mode), a painted sprite becomes an ImageBitmap. A bitmap is
+// immutable, so drawing it is a plain blit; drawing a canvas makes the browser snapshot it on each use.
+let frozen = false;
+export function freezeSprites(on = true) {
+  frozen = on;
+}
+export function freeze(cv) {
+  return frozen && typeof cv.transferToImageBitmap === "function" ? cv.transferToImageBitmap() : cv;
+}
+
 function newCanvas(w, h) {
   if (typeof document !== "undefined") {
     const cv = document.createElement("canvas");
@@ -65,7 +75,7 @@ export function getSprite(key, upx, box, paint) {
   g.lineCap = "round";
   g.lineJoin = "round";
   paint(g, upx);
-  spr = { canvas: cv, x0: box.x0, y0: box.y0, w: pw / upx, h: ph / upx, px: pw * ph };
+  spr = { canvas: freeze(cv), x0: box.x0, y0: box.y0, w: pw / upx, h: ph / upx, px: pw * ph };
   cache.set(k, spr);
   stats.count++;
   stats.pixels += spr.px;

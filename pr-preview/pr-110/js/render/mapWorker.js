@@ -14,6 +14,7 @@
 //      {type: "result", id, bitmap, hits: [{item: index into resources.items, x, y, r}], ms, timings, masked}
 //                                     masked: the mask asked for is applied (false: this canvas can't blur; main does it)
 //      {type: "error", id, error}                                     this render failed (the main thread renders it)
+import { freezeSprites } from "./art/sprites.js";
 import { prepareWorld, applyLens } from "../world.js";
 import { drawStatic, warmSprites } from "./map.js";
 import { insetPath, applyInsetMask } from "./insetMask.js";
@@ -64,7 +65,10 @@ function softwareCanvases() {
 async function init(m) {
   base = m.base;
   raster = m.raster || raster;
-  if (raster === "cpu") softwareCanvases();
+  if (raster === "cpu") {
+    softwareCanvases();
+    freezeSprites();
+  }
   const [world, cities, resources] = await Promise.all([m.files.world, m.files.cities, m.files.resources].map((n) => (n ? loadData(n) : null)));
   if (!world || !cities) throw new Error("world or cities did not load");
   w = prepareWorld(world, cities, { resources });

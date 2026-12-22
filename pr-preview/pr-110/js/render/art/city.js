@@ -44,7 +44,7 @@ import { css, mix, shade } from "../../color.js";
 import { isCapital } from "../../world.js";
 import { COVER } from "../../terrain.js";
 import { lodFor } from "./lod.js";
-import { rng } from "./sprites.js";
+import { rng, freeze } from "./sprites.js";
 
 /** Cities draw as a dot (on top of the terrain) rather than a full tile when hexes are small. */
 export const cityIsDot = (city, Rpx) =>
@@ -1538,7 +1538,7 @@ function getSprite(cache, key, k, R, paint, keepMs = 0) {
   const g = cv.getContext("2d");
   g.setTransform(k, 0, 0, k, SX * R * k, SY0 * R * k);
   paint(g, k);
-  sp = { cv, k, t: now };
+  sp = { cv: freeze(cv), k, t: now };
   cache.map.set(key, sp);
   cache.px += wd * ht;
   return sp;
