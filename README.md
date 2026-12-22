@@ -153,6 +153,17 @@ uv run python -m unittest discover -s tests           # tests
 
 `--offline` never touches the network: it uses the newest complete cached release of each source.
 
+### Profiling
+
+Add `?perf=1` to the page's address (or press the backtick key, `` ` ``) for a panel with what each frame spends, by
+pass: the U.S. map's re-render, the globe, its terraces and fine grid, the draped map, banners, labels, plus the work
+done outside frames (data loads, mesh builds, idle-time sprite and face builds) and the browser's long tasks. Its
+checkboxes switch passes off (`&off=drape,fine` in the address does the same). Times are the CPU's to issue each pass;
+`?perf=sync` (or the *sync timing* box) waits for the GPU at each pass's end, so each row includes its GPU share. **Copy
+JSON** copies a snapshot of all of it, with the view and the machine, to paste into an issue. `window.perf` is the same
+from the console. The code is `web/js/perf/` (ported from celestiary's); `node --test web/js/*/*.test.js` runs the
+JavaScript tests.
+
 ### Adding a data source
 
 1. Create `pipeline/sources/<name>.py` with a `Source` subclass. Give it a `SourceInfo` (title, publisher,

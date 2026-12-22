@@ -23,6 +23,7 @@ import { resourceFilterSig, layerActive, layerError, Z as LAYER_Z } from "./rend
 import { installExtensions } from "./ext/index.js";
 import { initShare } from "./app/share.js";
 import { initHelp } from "./app/help.js";
+import { perf as profiler } from "./perf/perf.js";
 
 const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 
@@ -98,6 +99,23 @@ async function main() {
   let lastCamSig = "";
   let lastUrlCamSig = "";
   const perf = { static: [], frame: [], warm: [] }; // ms per static render / frame / idle warm-up strip
+  // The profiler (perf/perf.js): `?perf=1`, or the backtick key. What the view is goes in its snapshot.
+  const profilerInfo = () => ({
+    cam: { x: Math.round(cam.x), y: Math.round(cam.y), scale: cam.scale, w: cam.w, h: cam.h, dpr, fitScale: cam.fitScale },
+    blend: blendNow ? { hex: blendNow.hex, tilt: blendNow.tilt, g: blendNow.g } : null,
+    draped: !!cam.proj,
+    lens: state.lens?.id ?? null,
+    selected: { country: worldLayer?.selected ?? null, state: state.selectedState, city: state.selectedCity?.id ?? null },
+    cache: cache.vp ? { w: cache.cv.width, h: cache.cv.height, mpx: Number((cache.cv.width * cache.cv.height / 1e6).toFixed(2)) } : null,
+    canvas: { w: canvas.width, h: canvas.height },
+    overlays: overlays.length,
+    world: worldLayer?.stats?.() ?? null,
+    appStats: app.stats?.(),
+  });
+  profiler.setInfo(profilerInfo);
+  profiler.addContext("map 2D", ctx);
+  profiler.onChange = () => { cache.key = null; requestDraw(); };
+  profiler.install({ info: profilerInfo });
 
   const minimap = new Minimap(document.getElementById("minimap"), w, cam, (x, y) => {
     userMoved = true;
@@ -143,12 +161,15 @@ async function main() {
   const ov = { cv: document.createElement("canvas"), version: 0, sig: "", on: false };
   let highlightRev = 0;
   function overlayLayer(vp, alpha) {
+    if (!profiler.runs("overlays")) return null;
     const worldOv = overlays.filter((o) => o.space !== "screen" && !o.hidden);
     const any = state.hoverCell >= 0 || state.selectedCity || state.selectedState != null || state.highlight || worldOv.length;
     if (!any) return null;
     const sig = `${vp.x0},${vp.y0},${vp.x1},${vp.y1},${vp.s},${vp.dpr}|${state.hoverCell}|${state.selectedCity?.id}|${state.selectedState}|${highlightRev}`;
     if (sig !== ov.sig || worldOv.length || selectionAnimates()) {
       ov.sig = sig;
+      profiler.begin("drape.overlays");
+      profiler.count("overlay re-paints");
       const W = Math.round(vp.cssW * vp.dpr), H = Math.round(vp.cssH * vp.dpr);
       if (ov.cv.width !== W || ov.cv.height !== H) { ov.cv.width = W; ov.cv.height = H; }
       const o = ov.cv.getContext("2d");
@@ -162,6 +183,7 @@ async function main() {
       if (state.highlight) drawHighlight(o, flat, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
       if (worldOv.length) drawOverlays(o, flat, worldOv, app, { dpr: vp.dpr });
       ov.version++;
+      profiler.end("drape.overlays");
     }
     return { canvas: ov.cv, version: `o${ov.version}`, box: vp, alpha };
   }
@@ -196,6 +218,9 @@ async function main() {
     cache.key = cacheKey();
     cache.version++;
     record(perf.static, performance.now() - t0);
+    profiler.count("U.S. map re-renders");
+    profiler.count("U.S. map cache MPx", (W * H) / 1e6);
+    profiler.task("U.S. map re-render", performance.now() - t0);
   }
 
   // --- sprite warm-up ----------------------------------------------------------------------------------------
@@ -211,7 +236,7 @@ async function main() {
   const cancelIdle = typeof cancelIdleCallback === "function" ? cancelIdleCallback : clearTimeout;
   const warmSig = () => `${cam.x},${cam.y},${cam.scale}|${cacheKey()}`;
   function scheduleWarm() {
-    if (typeof mapRender.warmSprites !== "function") return;
+    if (typeof mapRender.warmSprites !== "function" || !profiler.runs("warm")) return;
     if (warm.handle) cancelIdle(warm.handle);
     warm.handle = 0;
     warm.jobs = [];
@@ -243,6 +268,7 @@ async function main() {
         const t0 = performance.now();
         mapRender.warmSprites(warm.ctx, vp, w, { lens: state.lens, selectedCity: state.selectedCity, layers: staticLayers, app });
         record(perf.warm, performance.now() - t0);
+        profiler.task("sprite warm-up strip (idle)", performance.now() - t0);
       } catch (err) {
         console.warn("sprite warm-up failed", err);
         warm.jobs = [];
@@ -258,8 +284,10 @@ async function main() {
 
   function draw(moving) {
     const t0 = performance.now();
+    profiler.begin("blend");
     blendNow = worldLayer ? worldLayer.blend(cam) : { t: 1, hex: 1 };
     const v = mapView();
+    profiler.end("blend");
     const c = cache.vp;
     const sameKey = c && cache.key === cacheKey();
     const covers = sameKey && v && v.x0 >= c.x0 && v.y0 >= c.y0 && v.x1 <= c.x1 && v.y1 <= c.y1;
@@ -269,11 +297,14 @@ async function main() {
     const settling = moving || gestureZoom;
     // Out on the globe the U.S. map is hidden (too far out, or out of view): don't re-render it until it shows again.
     const hidden = c && (blendNow.hex <= 0.02 || !v);
-    if (!hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2)) {
+    const want = !hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2);
+    if (want && (!c || profiler.runs("static"))) {
+      profiler.begin("static");
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && v && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
       renderStatic(pan);
+      profiler.end("static");
       if (!settling) scheduleWarm();
     }
 
@@ -293,7 +324,11 @@ async function main() {
     }
     if (draped) {
       // the U.S. map and its overlays, draped on the globe
-      if (hexA > 0.02 && v) worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.cv, version: cache.version, box: vp, alpha: hexA }, overlayLayer(vp, hexA)]);
+      if (hexA > 0.02 && v && profiler.begin("drape")) {
+        const ovl = overlayLayer(vp, hexA);
+        worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.cv, version: cache.version, box: vp, alpha: hexA }, ovl]);
+      }
+      profiler.end("drape");
     } else if (hexA > 0) {
       const [dx, dy] = cam.toScreen(vp.x0, vp.y0);
       ctx.save();
@@ -310,7 +345,8 @@ async function main() {
     }
     if (hexA <= 0.02) {
       hits = [];
-      minimap.draw();
+      if (profiler.begin("minimap")) minimap.draw();
+      profiler.end("minimap");
       record(perf.frame, performance.now() - t0);
       return;
     }
@@ -327,17 +363,21 @@ async function main() {
     // Plates of cities beside an open dock stay clear of it (desktop docks only; phones use a bottom sheet).
     const d = isMobile() ? null : dockState();
     state.bannerBounds = d && d.open ? { x0: d.l, x1: cam.w - d.r } : null;
-    hits = drawBanners(ctx, cam, w, state, nation.yields, nation);
+    if (profiler.begin("banners")) hits = drawBanners(ctx, cam, w, state, nation.yields, nation);
+    else hits = [];
+    profiler.end("banners");
     if (overlays.length) drawOverlays(ctx, cam, draped ? overlays.filter((o) => o.space === "screen") : overlays, app, { dpr, zMin: 100 });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
-    minimap.draw();
+    if (profiler.begin("minimap")) minimap.draw();
+    profiler.end("minimap");
     record(perf.frame, performance.now() - t0);
   }
 
   function frame(now) {
     queued = false;
     const dt = lastFrame ? (now - lastFrame) / 1000 : 1 / 60;
+    profiler.frameBegin();
     const moving = cam.step(dt);
     draw(moving);
     lastFrame = moving ? now : 0;
@@ -354,6 +394,7 @@ async function main() {
       lastUrlCamSig = urlCamSig;
       url.schedule();
     }
+    profiler.frameEnd();
     if (moving) requestDraw();
     else if (selectionAnimates() && !document.hidden && !animTimer) {
       // Keep the selected state's border highlight animating, at a gentle frame rate.
@@ -1200,6 +1241,7 @@ async function main() {
     if (k === "Escape") { escape(); return; }
     if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
     if (k === "?") { e.preventDefault(); help.toggle(); return; }
+    if (k === "`") { e.preventDefault(); profiler.show(!(profiler.enabled && profiler.overlay?.root.style.display !== "none")); requestDraw(); return; }
     if (help.isOpen || pedia.isOpen) return;
     if (k === "/") {
       e.preventDefault();
@@ -1231,9 +1273,11 @@ async function main() {
   function loadData(name) {
     if (!DATA_NAME.test(String(name))) return Promise.reject(new Error(`loadData: bad name "${name}"`));
     if (!dataLoads.has(name)) {
+      const t0 = performance.now();
       dataLoads.set(name, loadJSON(name, true).then((d) => {
+        profiler.task(`load ${name}`, performance.now() - t0);
         app.data[name] = d ?? null;
-        events.emit("data", { name, data: app.data[name] });
+        profiler.time(`on data ${name}`, () => events.emit("data", { name, data: app.data[name] }));
         return app.data[name];
       }));
     }
@@ -1378,7 +1422,7 @@ async function main() {
   // The world view: countries.json (optional; without it the map stops at the U.S. as before).
   loadData("countries").then((d) => {
     if (!d?.countries?.length) return;
-    worldLayer = createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION));
+    worldLayer = profiler.time("world layer create", () => createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION)));
     app.world = worldLayer;
     cam.panMap = worldLayer.panMap;
     cam.zoomMap = worldLayer.zoomMap;

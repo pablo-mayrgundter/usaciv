@@ -212,7 +212,7 @@ export function createTerraceGL(cells, levelOf, ownerOf = () => null) {
   for (const name of ["u_e", "u_up", "u_cv", "u_s", "u_size", "u_px", "u_scale", "u_R", "u_radial", "u_flat"]) {
     U[name] = gl.getUniformLocation(prog, name);
   }
-  const api = { lost: false, canvas, vertices: 0 };
+  const api = { lost: false, canvas, vertices: 0, gl };
   let cur = { cells, levelOf, ownerOf }, selected = null;
   /** Replace the mesh (the fine level does, as faces come into view). */
   api.setMesh = function setMesh(cells2, levelOf2, ownerOf2 = cur.ownerOf) {

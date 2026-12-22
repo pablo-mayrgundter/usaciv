@@ -93,7 +93,7 @@ export function createDrapeGL() {
   }
   const aP = gl.getAttribLocation(prog, "a_p"), aUv = gl.getAttribLocation(prog, "a_uv");
   const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
-  const api = { lost: false, canvas, uploads: 0 };
+  const api = { lost: false, canvas, uploads: 0, uploadBytes: 0, gl };
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
     api.lost = true;
@@ -140,6 +140,7 @@ export function createDrapeGL() {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
       s.version = layer.version;
       api.uploads++;
+      api.uploadBytes += src.width * src.height * 4;
     }
     return s;
   }

@@ -32,6 +32,7 @@ import { makeGeodesic, toXYZ, toLonLat } from "../geo/geodesic.js";
 import { R_EARTH_KM } from "../geo/projection.js";
 import { createTerraceGL } from "./terraceGL.js";
 import { createDrapeGL } from "./drapeGL.js";
+import { perf } from "../perf/perf.js";
 import { faceCells, faceCentre, latticeIndex } from "../geo/geodesicFace.js";
 
 // The detailed map fades in between these zooms (× the home view's scale, which fits the U.S.).
@@ -236,7 +237,8 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!glTried) {
       glTried = true;
       try {
-        gl = createTerraceGL(grid.cells, (j) => (j < 0 ? 99 : grid.level[j]), (j) => grid.owner[j]);
+        gl = perf.time("terraces mesh build", () => createTerraceGL(grid.cells, (j) => (j < 0 ? 99 : grid.level[j]), (j) => grid.owner[j]));
+        if (gl) perf.addContext("terraces", gl.gl);
       } catch (err) {
         console.warn("world terraces: WebGL unavailable, using Canvas 2D", err);
         gl = null;
@@ -340,6 +342,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!drapeTried) {
       drapeTried = true;
       try { drapeGL = createDrapeGL(); } catch (err) { drapeGL = null; }
+      if (drapeGL) perf.addContext("drape", drapeGL.gl);
     }
     if (drapeGL?.lost) drapeGL = null;
     return !!drapeGL;
@@ -348,8 +351,11 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!canDrape()) return false;
     const f = viewFrameLonLat(b.g[0], b.g[1], b.tilt || 0);
     const dpr = ctx.getTransform().a || 1;
+    const up0 = drapeGL.uploads, bytes0 = drapeGL.uploadBytes;
     const img = drapeGL.render({ e: f.e, up: f.up, cv: f.cv, s: f.s, w: cam.w, h: cam.h, dpr, scale: cam.scale, R: R_EARTH_KM },
       layers.map((l) => l && { ...l, toXYZ: albersXYZ }));
+    perf.count("drape texture uploads", drapeGL.uploads - up0);
+    perf.count("drape upload MB", (drapeGL.uploadBytes - bytes0) / 1e6);
     if (!img) return false;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -438,7 +444,14 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
   const wld = (cam, sx, sy) => [(sx - cam.w / 2) / cam.scale + cam.x, (sy - cam.h / 2) / cam.scale + cam.y];
 
   function draw(ctx, cam, b) {
-    if (!cache || cache.key !== cacheKey(b)) build(b, cam);
+    if (perf.begin("world")) {
+      if (!cache || cache.key !== cacheKey(b)) {
+        perf.begin("world.build");
+        build(b, cam);
+        perf.count("globe path builds");
+        perf.end("world.build");
+      }
+    } else if (!cache) build(b, cam);
     const k = cam.scale;
     const [vx0, vy0] = wld(cam, 0, 0), [vx1, vy1] = wld(cam, cam.w, cam.h);
     const view = { x0: vx0, y0: vy0, x1: vx1, y1: vy1 };
@@ -473,6 +486,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       ctx.stroke();
       ctx.restore();
     }
+    perf.end("world");
     const rpx = grid ? grid.R * k : 0;
     // With WebGL the world on the globe is one 3D mesh: the cells are the land, borders run along their edges. The 2D
     // country polygons stay only for hit-testing and labels (and the no-WebGL fallback below).
@@ -496,20 +510,29 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       };
       // progressive detail: the coarse terraces, then the fine ones fading in over them (the coarse fade out only
       // once the fine cover the land, so the land never thins out mid-fade)
-      const fa = fineAlpha(cam);
-      const fgl = fa > 0 ? fineGL(fineInView(b, cam)) : null;
+      const fa = perf.runs("fine") ? fineAlpha(cam) : 0;
+      let fgl = null;
+      if (fa > 0) {
+        perf.begin("fine mesh");
+        fgl = fineGL(fineInView(b, cam));
+        perf.end("fine mesh");
+      }
       const layers = [];
-      if (!fgl || fa < 1) layers.push([tgl, fgl ? 1 - smooth(0.6, 1, fa) : 1]);
-      if (fgl) layers.push([fgl, fa]);
+      if (!fgl || fa < 1) layers.push([tgl, fgl ? 1 - smooth(0.6, 1, fa) : 1, "terraces"]);
+      if (fgl) layers.push([fgl, fa, "fine"]);
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      for (const [r, a] of layers) {
+      for (const [r, a, pass] of layers) {
         if (a <= 0.003) continue;
-        r.setSelected(sel);
-        const img = r.render(view);
-        if (!img) continue;
-        ctx.globalAlpha = a;
-        ctx.drawImage(img, 0, 0);
+        if (perf.begin(pass)) {
+          r.setSelected(sel);
+          const img = r.render(view);
+          if (img) {
+            ctx.globalAlpha = a;
+            ctx.drawImage(img, 0, 0);
+          }
+        }
+        perf.end(pass);
       }
       ctx.restore();
     } else if (cache.terr && rpx >= 0.6) {
@@ -538,9 +561,12 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       }
     }
     ctx.restore();
-    ctx.save();
-    drawLabels(ctx, cam, b);
-    ctx.restore();
+    if (perf.begin("labels")) {
+      ctx.save();
+      drawLabels(ctx, cam, b);
+      ctx.restore();
+    }
+    perf.end("labels");
   }
 
   // A world grid's levels and owners from its worldgrid json (null if it doesn't match a grid of that frequency).
@@ -627,7 +653,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       if (fine !== mine) return;
       while (f < 20 && fine.faces.has(f)) f++;
       if (f >= 20) return;
-      buildFace(f);
+      perf.time("fine face build (idle)", () => buildFace(f));
       idle(next);
     };
     idle(next);
@@ -651,7 +677,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     }
     const key = faces.join(",");
     if (key !== fine.key) {
-      for (const f of faces) if (!fine.faces.has(f)) buildFace(f);
+      for (const f of faces) if (!fine.faces.has(f)) perf.time("fine face build (in frame)", () => buildFace(f));
       fine.key = key;
       fine.cells = faces.flatMap((f) => fine.faces.get(f));
       fine.dirty = true;
@@ -666,7 +692,8 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!glFineTried) {
       glFineTried = true;
       try {
-        glFine = createTerraceGL(cells, fineLevelOf, fineOwnerOf);
+        glFine = perf.time("fine mesh build", () => createTerraceGL(cells, fineLevelOf, fineOwnerOf));
+        if (glFine) perf.addContext("fine", glFine.gl);
         fine.dirty = false;
       } catch (err) {
         glFine = null;
@@ -674,7 +701,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     }
     if (glFine?.lost) glFine = null;
     if (glFine && fine.dirty) {
-      glFine.setMesh(cells, fineLevelOf, fineOwnerOf);
+      perf.time("fine mesh rebuild", () => glFine.setMesh(cells, fineLevelOf, fineOwnerOf));
       fine.dirty = false;
     }
     return glFine;
@@ -783,6 +810,13 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     hasInset: (iso3) => !!insets[iso3],
     maskInset,
     setFineGrid,
+    // for the profiler's snapshot
+    stats: () => ({
+      countriesShown: shown.length, coarseCells: grid?.cells?.length ?? 0, coarseVertices: gl?.vertices ?? 0,
+      fineFacesBuilt: fine ? fine.faces.size : 0, fineCellsInView: fine ? fine.cells.length : 0, fineVertices: glFine?.vertices ?? 0,
+      drapeUploads: drapeGL?.uploads ?? 0,
+      glCanvas: gl?.canvas ? [gl.canvas.width, gl.canvas.height] : null,
+    }),
     worldBox: { x0: worldA[0], y0: worldA[1], x1: worldA[2], y1: worldA[3] },
   };
 }
