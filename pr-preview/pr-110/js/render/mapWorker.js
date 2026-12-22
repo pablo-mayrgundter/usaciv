@@ -48,9 +48,23 @@ async function loadData(name) {
   }
 }
 
+// In software mode every 2D canvas made here is a software one: the map's own, and the sprite caches the art modules
+// make (terrain glyphs, city tiles, icons, sites). A GPU sprite drawn into a software canvas is read back from the GPU
+// on each draw, which made a software render take seconds.
+let patched = false;
+function softwareCanvases() {
+  if (patched || typeof OffscreenCanvas === "undefined") return;
+  patched = true;
+  const getContext = OffscreenCanvas.prototype.getContext;
+  OffscreenCanvas.prototype.getContext = function (type, opts) {
+    return getContext.call(this, type, type === "2d" ? { willReadFrequently: true, ...opts } : opts);
+  };
+}
+
 async function init(m) {
   base = m.base;
   raster = m.raster || raster;
+  if (raster === "cpu") softwareCanvases();
   const [world, cities, resources] = await Promise.all([m.files.world, m.files.cities, m.files.resources].map((n) => (n ? loadData(n) : null)));
   if (!world || !cities) throw new Error("world or cities did not load");
   w = prepareWorld(world, cities, { resources });
