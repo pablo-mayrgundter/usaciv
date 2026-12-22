@@ -3,6 +3,7 @@
 //
 //   insetPath(rings) → Path2D        rings: [[x, y, x, y, …] in map km, …]
 //   applyInsetMask(g, vp, path)      g: the 2D context holding the map drawn for vp (see render/map.js)
+//   makeInsetMask(W, H, vp, path) → mask, stampInsetMask(g, mask)   the same in two steps, for a map drawn in strips
 export const MASK_KM = 28, MASK_BLUR_KM = 12; // the map shows within this of its country's outline, edge softened
 
 export function insetPath(rings) {
@@ -26,7 +27,10 @@ const newCanvas = (w, h) => {
 
 let maskCv = null;
 export function applyInsetMask(g, vp, path) {
-  const W = g.canvas.width, H = g.canvas.height;
+  stampInsetMask(g, makeInsetMask(g.canvas.width, g.canvas.height, vp, path));
+}
+
+export function makeInsetMask(W, H, vp, path) {
   // The mask is blurred, so it is drawn small (its blur ~3 px there) and stretched over the map: blurring a canvas
   // the size of the map took longer than drawing the map.
   const blur = Math.min(24, Math.max(0.5, MASK_BLUR_KM * vp.s * vp.dpr));
@@ -46,11 +50,15 @@ export function applyInsetMask(g, vp, path) {
   m.fill(path, "evenodd");
   m.stroke(path);
   m.filter = "none";
+  return { canvas: maskCv, w: mw / f, h: mh / f }; // good until the next one is made
+}
+
+export function stampInsetMask(g, mask) {
   g.save();
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalCompositeOperation = "destination-in";
   g.imageSmoothingEnabled = true;
   g.imageSmoothingQuality = "high";
-  g.drawImage(maskCv, 0, 0, mw / f, mh / f);
+  g.drawImage(mask.canvas, 0, 0, mask.w, mask.h);
   g.restore();
 }

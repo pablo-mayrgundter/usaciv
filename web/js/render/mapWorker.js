@@ -3,9 +3,10 @@
 // sprite caches, and the registered static layers that can run here (their `worker` module; ext/layers/worker.js).
 // mapRenderer.js is the main thread's side.
 //
-// in:  {type: "init", base, files: {world, cities, resources}, raster}   base: the data folder's URL; raster "cpu":
+// in:  {type: "init", base, files: {world, cities, resources}, raster, strips}   base: the data folder's URL; raster "cpu":
 //                                     a software canvas (its raster runs here, not in the GPU process that draws the
-//                                     page's frames), "gpu": an accelerated one
+//                                     page's frames), "gpu": an accelerated one, drawn in strips (strips: 0 = as
+//                                     many as its size needs, 1 = in one piece)
 //      {type: "render", id, vp, W, H, lens?, lensKey, band, showResources, resourceFilter, selectedCityId,
 //       layers: [{id, z, module}], args: {module: args}}               lens: sent when lensKey changes
 //      {type: "mask", rings}                                          the U.S. outline (insetMask.js), for renders with mask
@@ -17,12 +18,13 @@
 import { freezeSprites } from "./art/sprites.js";
 import { prepareWorld, applyLens } from "../world.js";
 import { drawStatic, warmSprites } from "./map.js";
-import { insetPath, applyInsetMask } from "./insetMask.js";
+import { insetPath, makeInsetMask, stampInsetMask } from "./insetMask.js";
 
 let w = null, itemIndex = null, citiesById = null, base = "";
 let lensKey = null, lens = null, bandKey = "";
 const modules = new Map(); // module URL → Promise<{layers: Map(id → layer), set(args)}>
-let canvas = null, ctx = null, raster = "gpu";
+let canvas = null, ctx = null, raster = "gpu", strips = 0;
+let joined = null, joinCtx = null; // the strips, put together
 let warmCanvas = null, warmCtx = null;
 let chain = Promise.resolve();
 let maskPath = null;
@@ -65,6 +67,7 @@ function softwareCanvases() {
 async function init(m) {
   base = m.base;
   raster = m.raster || raster;
+  strips = m.strips || 0;
   if (raster === "cpu") {
     softwareCanvases();
     freezeSprites();
@@ -114,34 +117,84 @@ function setLens(m) {
   }
 }
 
+// A GPU canvas rasterises in the GPU process, which also draws the page's frames, and one big raster there holds up
+// every frame behind it. So a large map is drawn in horizontal strips, each its own short raster, with a pause between
+// them for frames to get through. Every strip is drawn with the whole view's vp (placement is the same in all of them)
+// and a transform shifted to the strip, so together they are the map drawn in one piece (but for the
+// antialiasing of curves that cross a strip's edge).
+const STRIP_PX = 1.5e6, STRIP_PAUSE_MS = 8;
+const STRIP_PAD_R = 6; // hex radii beyond a strip whose cells still reach into it (tall relief, skylines)
+let shiftY = 0;
+function shiftable(g) {
+  const set = g.setTransform;
+  g.setTransform = function (a, b, c, d, e, f) {
+    if (typeof a === "object") set.call(this, a); // one read back with getTransform(): shifted already
+    else set.call(this, a, b, c, d, e, f - shiftY);
+  };
+  return g;
+}
+
 async function render(m) {
   const t0 = performance.now();
   setLens(m);
   const layers = await layersFor(m);
+  const n = raster === "cpu" ? 1 : strips || Math.max(1, Math.ceil((m.W * m.H) / STRIP_PX));
+  const sh = Math.ceil(m.H / n);
   if (!canvas) {
-    canvas = new OffscreenCanvas(m.W, m.H);
-    ctx = canvas.getContext("2d", { willReadFrequently: raster === "cpu" }); // the hint keeps a canvas in software
+    canvas = new OffscreenCanvas(m.W, sh);
+    ctx = shiftable(canvas.getContext("2d", { willReadFrequently: raster === "cpu" })); // the hint keeps a canvas in software
   }
-  if (canvas.width !== m.W || canvas.height !== m.H) {
+  if (canvas.width !== m.W || canvas.height !== sh) {
     canvas.width = m.W;
-    canvas.height = m.H;
+    canvas.height = sh;
   }
+  ctx.mapHeight = m.H; // what fills the whole map fills this, not the strip
   const hits = {};
   const timings = {};
-  drawStatic(ctx, m.vp, w, {
-    timings, lens, showResources: m.showResources, resourceFilter: m.resourceFilter, selectedCity: citiesById.get(m.selectedCityId) || null,
-    hits, layers, app: null,
-  });
-  let masked = false;
-  if (m.mask && maskPath && canBlur) {
+  const add = (k, t) => (timings[k] = (timings[k] || 0) + performance.now() - t);
+  const masked = !!(m.mask && maskPath && canBlur);
+  let mask = null;
+  if (masked) {
     const tM = performance.now();
-    applyInsetMask(ctx, m.vp, maskPath);
-    masked = true;
-    timings.mask = performance.now() - tM;
+    mask = makeInsetMask(m.W, m.H, m.vp, maskPath);
+    add("mask", tM);
   }
-  const tD = performance.now();
-  const bitmap = canvas.transferToImageBitmap();
-  timings.raster = performance.now() - tD; // the canvas rasterises its recorded drawing here
+  const pxKm = 1 / (m.vp.s * m.vp.dpr), pad = STRIP_PAD_R * w.grid.R;
+  let bitmap = null;
+  try {
+    for (let k = 0; k < n; k++) {
+      shiftY = k * sh;
+      const y0 = m.vp.y0 + shiftY * pxKm;
+      drawStatic(ctx, m.vp, w, {
+        timings, lens, showResources: m.showResources, resourceFilter: m.resourceFilter, selectedCity: citiesById.get(m.selectedCityId) || null,
+        hits, layers, app: null, cull: n > 1 ? { x0: m.vp.x0, x1: m.vp.x1, y0: y0 - pad, y1: y0 + sh * pxKm + pad } : null,
+      });
+      if (mask) stampInsetMask(ctx, mask);
+      const tR = performance.now();
+      bitmap = canvas.transferToImageBitmap(); // the canvas rasterises its recorded drawing here
+      if (n > 1) {
+        if (!joined) {
+          joined = new OffscreenCanvas(m.W, m.H);
+          joinCtx = joined.getContext("2d");
+        }
+        if (k === 0 && (joined.width !== m.W || joined.height !== m.H)) {
+          joined.width = m.W;
+          joined.height = m.H;
+        }
+        joinCtx.drawImage(bitmap, 0, shiftY); // onto a clear canvas: the last transfer left it empty
+        bitmap.close();
+        bitmap = k === n - 1 ? joined.transferToImageBitmap() : null;
+      }
+      add("raster", tR);
+      if (k < n - 1) {
+        const tP = performance.now();
+        await new Promise((r) => setTimeout(r, STRIP_PAUSE_MS));
+        add("pauses between strips", tP);
+      }
+    }
+  } finally {
+    shiftY = 0;
+  }
   const out = (hits.resources || []).map((p) => ({ item: itemIndex.get(p.item) ?? -1, x: p.x, y: p.y, r: p.r }));
   post({ type: "result", id: m.id, bitmap, hits: out, ms: performance.now() - t0, timings, masked }, [bitmap]);
 }
