@@ -10,15 +10,18 @@
 //      {type: "render", id, vp, W, H, lens?, lensKey, band, showResources, resourceFilter, selectedCityId,
 //       layers: [{id, z, module}], args: {module: args}, draft}        lens: sent when lensKey changes; draft: the view
 //                                     is moving, so sprites painted at another size do (sprites.js)
+//      {type: "backdrop", …}                                          a render without names and icons, for the map shown
+//                                     where no other is there yet; dropped if a render is asked for meanwhile
 //      {type: "mask", rings}                                          the U.S. outline (insetMask.js), for renders with mask
 //      {type: "warm", jobs: [vp, …], lensKey, selectedCityId, layers, args}   paint sprites for these views, in turn
 // out: {type: "ready"} | {type: "failed", error}
 //      {type: "result", id, bitmap, hits: [{item: index into resources.items, x, y, r}], ms, timings, masked}
 //                                     masked: the mask asked for is applied (false: this canvas can't blur; main does it)
+//      {type: "backdrop", bitmap | null, masked}                      null: dropped, or it failed
 //      {type: "error", id, error}                                     this render failed (the main thread renders it)
 import { freezeSprites, draftSprites } from "./art/sprites.js";
 import { prepareWorld, applyLens } from "../world.js";
-import { drawStatic, warmSprites } from "./map.js";
+import { drawStatic, warmSprites, baseSpriteJobs } from "./map.js";
 import { insetPath, makeInsetMask, stampInsetMask } from "./insetMask.js";
 
 let w = null, itemIndex = null, citiesById = null, base = "";
@@ -135,7 +138,12 @@ function shiftable(g) {
   return g;
 }
 
+let waiting = 0; // renders asked for and not started
+
 async function render(m) {
+  const backdrop = m.type === "backdrop";
+  if (backdrop && (waiting || m.lensKey !== lensKey)) return post({ type: "backdrop", bitmap: null });
+  if (!backdrop) waiting--;
   const t0 = performance.now();
   setLens(m);
   const layers = await layersFor(m);
@@ -168,7 +176,7 @@ async function render(m) {
       shiftY = k * sh;
       const y0 = m.vp.y0 + shiftY * pxKm;
       drawStatic(ctx, m.vp, w, {
-        timings, lens, showResources: m.showResources, resourceFilter: m.resourceFilter, selectedCity: citiesById.get(m.selectedCityId) || null,
+        timings, lens, showResources: m.showResources, labels: !backdrop, resourceFilter: m.resourceFilter, selectedCity: citiesById.get(m.selectedCityId) || null,
         hits, layers, app: null, cull: n > 1 ? { x0: m.vp.x0, x1: m.vp.x1, y0: y0 - pad, y1: y0 + sh * pxKm + pad } : null,
       });
       if (mask) stampInsetMask(ctx, mask);
@@ -192,14 +200,41 @@ async function render(m) {
         const tP = performance.now();
         await new Promise((r) => setTimeout(r, STRIP_PAUSE_MS));
         add("pauses between strips", tP);
+        if (backdrop && waiting) {
+          joined.width = m.W; // clear it of the strips so far
+          return post({ type: "backdrop", bitmap: null });
+        }
       }
     }
   } finally {
     shiftY = 0;
     draftSprites(false);
   }
+  if (backdrop) return post({ type: "backdrop", bitmap, masked }, [bitmap]);
   const out = (hits.resources || []).map((p) => ({ item: itemIndex.get(p.item) ?? -1, x: p.x, y: p.y, r: p.r }));
   post({ type: "result", id: m.id, bitmap, hits: out, ms: performance.now() - t0, timings, masked }, [bitmap]);
+}
+
+// The cities' small sprites (map.js baseSpriteJobs), once, a few at a time between renders.
+let baseJobs = null;
+function paintBase() {
+  if (baseJobs) return;
+  baseJobs = []; // (made below, once the world is there)
+  const next = () => {
+    chain = chain.then(() => {
+      if (waiting) return;
+      try {
+        baseJobs.shift()?.();
+      } catch (err) {
+        console.warn("map worker: city sprites failed", err);
+        baseJobs = [];
+      }
+    }).then(() => baseJobs.length && setTimeout(next, 30));
+  };
+  chain = chain.then(() => {
+    baseJobs = w ? baseSpriteJobs(w) : [];
+    setTimeout(next, 500);
+  });
 }
 
 // Sprite warm-up, one view per task, between renders (a render drops the rest).
@@ -222,7 +257,14 @@ self.onmessage = ({ data: m }) => {
     chain = chain.then(() => init(m)).then(() => post({ type: "ready" }), (err) => post({ type: "failed", error: String(err?.stack || err) }));
   } else if (m.type === "render") {
     warmJobs = [];
+    waiting++;
     chain = chain.then(() => render(m)).catch((err) => post({ type: "error", id: m.id, error: String(err?.stack || err) }));
+    paintBase();
+  } else if (m.type === "backdrop") {
+    chain = chain.then(() => render(m)).catch((err) => {
+      console.warn("map worker: backdrop failed", err);
+      post({ type: "backdrop", bitmap: null });
+    });
   } else if (m.type === "mask") {
     maskPath = m.rings ? insetPath(m.rings) : null;
   } else if (m.type === "warm") {

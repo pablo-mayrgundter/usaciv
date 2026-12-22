@@ -140,6 +140,38 @@ async function main() {
     if (cache.img !== img && cache.img !== cache.cv) cache.img.close();
     cache.img = img;
   }
+  // The whole U.S. at a low resolution, without names and icons: shown under the cache where that doesn't reach (a zoom
+  // out or a fast pan, until its render arrives). Rendered by the map worker when it is idle.
+  const BACKDROP_S = 0.5, BACKDROP_PAD = 60; // px per km; km around the map
+  const backdrop = { img: null, vp: null, key: null, version: 0 };
+  const backdropKey = () => `${lensKeyOf(state.lens)}|${state.band ? state.band.join(",") : ""}|${state.selectedCity?.id ?? ""}|${layersSig()}`;
+  // Every render's raster holds up the page's frames, so while the view moves the backdrop stands in for most of them:
+  // up to BACKDROP_MAX_S px per km it does alone, closer in a render comes at most every MOVING_MS.
+  const BACKDROP_MAX_S = 1.2, MOVING_MS = 500;
+  let lastMovingRender = -Infinity;
+  function backdropStandsIn() {
+    if (!backdrop.img || backdrop.key !== backdropKey()) return false;
+    if (cam.scale <= BACKDROP_MAX_S || performance.now() - lastMovingRender < MOVING_MS) return true;
+    lastMovingRender = performance.now();
+    return false;
+  }
+  function requestBackdrop() {
+    if (!mapWorker || !worldLayer) return;
+    const key = backdropKey();
+    if (backdrop.key === key) return;
+    const wl = workerLayers(BACKDROP_S);
+    if (!wl) return;
+    const s = BACKDROP_S, p = BACKDROP_PAD;
+    const W = Math.ceil((cam.worldW + 2 * p) * s), H = Math.ceil((cam.worldH + 2 * p) * s);
+    const vp = { x0: -p, y0: -p, x1: -p + W / s, y1: -p + H / s, s, dpr: 1, cssW: W, cssH: H };
+    mapWorker.backdrop({ vp, W, H, lensKey: lensKeyOf(state.lens), band: state.band, showResources: false, selectedCityId: state.selectedCity?.id ?? null, mask: true, ...wl }, (bitmap) => {
+      if (!bitmap) return; // dropped: asked for again after the next render
+      backdrop.img?.close();
+      Object.assign(backdrop, { img: bitmap, vp, key });
+      backdrop.version++;
+      requestDraw();
+    });
+  }
   // Each registered layer's id, visibility and own sig() are part of the key, so toggling or restyling a layer
   // re-renders the cache (and nothing else does).
   const layersSig = () => staticLayers.map((l) => {
@@ -275,7 +307,9 @@ async function main() {
     return { layers: out, args };
   }
   function applyStatic({ req, bitmap, hits: placed, ms, timings, masked }) {
-    if (timings) for (const [k, v] of Object.entries(timings)) profiler.task(`U.S. map: ${k}`, v);
+    // the maps drawn while the view moves are timed apart: they are smaller, and reuse sprites
+    const kind = req.draft ? "U.S. map, moving" : "U.S. map";
+    if (timings) for (const [k, v] of Object.entries(timings)) profiler.task(`${kind}: ${k}`, v);
     const t0 = performance.now();
     const { vp } = req;
     if (masked || !worldLayer) {
@@ -303,10 +337,13 @@ async function main() {
     record(perf.static, ms);
     profiler.count("U.S. map re-renders");
     profiler.count("U.S. map cache MPx", (req.W * req.H) / 1e6);
-    profiler.task("U.S. map render (worker)", ms);
+    profiler.task(`${kind} render (worker)`, ms);
     profiler.task("U.S. map apply", performance.now() - t0);
     requestDraw();
-    if (!cam.moving && !gestureZoom && vp.dpr === dpr) scheduleWarm(); // (a low-resolution one: the full one is still to come)
+    if (!cam.moving && !gestureZoom && vp.dpr === dpr) { // (after a low-resolution one the full one is still to come)
+      requestBackdrop();
+      scheduleWarm();
+    }
   }
 
   // While the camera moves, the worker renders the map at 1 device px per css px: a quarter of the raster at dpr 2,
@@ -466,7 +503,7 @@ async function main() {
     // dragging, too, counts for the resolution (a low one while the view moves, full once it stops)
     const interacting = settling || dragging;
     const want = !hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || (!interacting && c.dpr < dpr) || ratio > 2);
-    if (want && (!c || profiler.runs("static"))) {
+    if (want && (!c || profiler.runs("static")) && !(settling && c && backdropStandsIn())) {
       profiler.begin("static");
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && v && cam.scale === c.s && !gestureZoom
@@ -500,6 +537,7 @@ async function main() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
     const hexA = blendNow.hex;
+    const under = !covers && backdrop.img && backdrop.key === backdropKey() ? backdrop : null;
     const draped = !!cam.proj;
     if (worldLayer) {
       // with the WebGL canvas the banners sit in it, under this canvas: the country names go on after them, clear of them
@@ -511,7 +549,7 @@ async function main() {
       // the U.S. map and its overlays, draped on the globe
       if (hexA > 0.02 && v && profiler.begin("drape")) {
         const ovl = overlayLayers(vp, hexA);
-        worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.img, version: cache.version, box: vp, alpha: hexA }, ...ovl]);
+        worldLayer.drawDrape(ctx, cam, blendNow, [under && { canvas: under.img, version: under.version, box: under.vp, alpha: hexA, n: 96 }, { canvas: cache.img, version: cache.version, box: vp, alpha: hexA }, ...ovl]);
       }
       profiler.end("drape");
     } else if (hexA > 0) {
@@ -525,6 +563,10 @@ async function main() {
         ctx.clip();
       }
       ctx.globalAlpha = hexA;
+      if (under) {
+        const [ux, uy] = cam.toScreen(under.vp.x0, under.vp.y0), uk = cam.scale / under.vp.s;
+        ctx.drawImage(under.img, ux, uy, under.vp.cssW * uk, under.vp.cssH * uk);
+      }
       ctx.drawImage(cache.img, dx, dy, vp.cssW * k, vp.cssH * k);
       ctx.restore();
     }
