@@ -15,6 +15,10 @@
 //   layer.blend(cam) → {hex, g, tilt}         hex: the detailed map's opacity; g: [lon, lat]; tilt: the camera's
 //   layer.draw(ctx, cam, b)                    ctx in css px (dpr transform set by the caller), b from blend()
 //   layer.drawDrape(ctx, cam, b, layers)       flat maps on the globe: [{canvas, version, box (map km), alpha}]
+//   layer.drawSprites(list, cam, dpr) → bool    screen-space sprites over the globe ([{img, x, y, w, h, alpha}], css px;
+//                                              spriteGL.js); false: no shared WebGL context, draw them in 2D
+//   layer.draw(ctx, cam, b, {labels: false}) + layer.drawLabels(ctx, cam, b, avoid)   the country names later, clear of
+//                                              boxes [{x, y, w, h}] (the banners, which sit under them in WebGL)
 //   layer.camProj                              for cam.proj: toScreen / toWorld through the globe
 //   layer.hit(mx, my, cam) → country | null    among the countries drawn in the last frame
 //   layer.cellAt(mx, my, cam) → {level, levelName, country} | null
@@ -36,6 +40,7 @@ import { R_EARTH_KM } from "../geo/projection.js";
 import { createTerraceGL } from "./terraceGL.js";
 import { createDrapeGL } from "./drapeGL.js";
 import { createGlobeGL } from "./globeGL.js";
+import { createSpriteGL } from "./spriteGL.js";
 import { perf } from "../perf/perf.js";
 import { faceCentre } from "../geo/geodesicFace.js";
 import { LEVEL_FILLS, cellGeometry, cellFill, createFineBuilder } from "./fineMesh.js";
@@ -380,6 +385,22 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (drapeGL?.lost) drapeGL = null;
     return !!drapeGL;
   }
+  // Screen-space sprites (the city banners) in the shared context, over the globe and the drape; false: not drawn
+  // (no shared context), the caller draws them in 2D.
+  let spriteGL = null, spriteFor = null;
+  function drawSprites(list, cam, dpr) {
+    const sh = shared();
+    if (!sh) return false;
+    if (spriteFor !== sh) {
+      spriteFor = sh;
+      try { spriteGL = createSpriteGL(sh); } catch (err) { console.warn("sprites: WebGL failed", err); spriteGL = null; }
+    }
+    if (!spriteGL) return false;
+    const up0 = spriteGL.uploads;
+    spriteGL.draw(list, { w: cam.w, h: cam.h, dpr });
+    perf.count("banner sprite uploads", spriteGL.uploads - up0);
+    return true;
+  }
   function drawDrape(ctx, cam, b, layers) {
     if (!canDrape()) return false;
     const f = viewFrameLonLat(b.g[0], b.g[1], b.tilt || 0);
@@ -490,7 +511,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
   const scr = (cam, x, y) => [(x - cam.x) * cam.scale + cam.w / 2, (y - cam.y) * cam.scale + cam.h / 2];
   const wld = (cam, sx, sy) => [(sx - cam.w / 2) / cam.scale + cam.x, (sy - cam.h / 2) / cam.scale + cam.y];
 
-  function draw(ctx, cam, b) {
+  function draw(ctx, cam, b, { labels = true } = {}) {
     if (perf.begin("world")) {
       if (!cache || cache.key !== cacheKey(b)) {
         perf.begin("world.build");
@@ -615,7 +636,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       }
     }
     ctx.restore();
-    if (perf.begin("labels")) {
+    if (labels && perf.begin("labels")) {
       ctx.save();
       drawLabels(ctx, cam, b);
       ctx.restore();
@@ -824,7 +845,8 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
   }
 
   // Country names, the most prominent first (Natural Earth LABELRANK), more as you zoom in; no two overlap.
-  function drawLabels(ctx, cam, b) {
+  // avoid: [{x, y, w, h}] css px boxes (banners) no label may overlap
+  function drawLabels(ctx, cam, b, avoid = null) {
     const zoom = cam.scale / fitScale(cam.w, cam.h); // 1 = the whole globe on screen
     const maxRank = zoom < 1.3 ? 2 : zoom < 2.2 ? 3 : zoom < 4 ? 4 : zoom < 7 ? 5 : 6;
     // an inset country's own name sits under its detailed map: it fades out as the map fades in
@@ -843,6 +865,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       const box = [x - wpx / 2 - 3, y - size / 2 - 2, x + wpx / 2 + 3, y + size / 2 + 2];
       if (box[2] < 0 || box[0] > cam.w || box[3] < 0 || box[1] > cam.h) continue;
       if (placed.some((p) => box[0] < p[2] && p[0] < box[2] && box[1] < p[3] && p[1] < box[3])) continue;
+      if (avoid?.some((r) => box[0] < r.x + r.w && r.x < box[2] && box[1] < r.y + r.h && r.y < box[3])) continue;
       placed.push(box);
       ctx.letterSpacing = "1.2px";
       ctx.globalAlpha = insets[c.iso3] ? 1 - b.hex : 1;
@@ -932,7 +955,14 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
   }
 
   return {
-    blend, draw, drawDrape, canDrape, camProj, hit, cellAt, setGrid, fitScale, focusOf, panMap, zoomMap, terrainOf, countries, insets,
+    blend, draw, drawDrape, drawSprites,
+    drawLabels(ctx, cam, b, avoid) {
+      if (!perf.begin("labels")) return perf.end("labels");
+      ctx.save();
+      drawLabels(ctx, cam, b, avoid);
+      ctx.restore();
+      perf.end("labels");
+    }, canDrape, camProj, hit, cellAt, setGrid, fitScale, focusOf, panMap, zoomMap, terrainOf, countries, insets,
     select(iso3) { if (byIso.has(iso3)) { selected = iso3; cache = null; } },
     get selected() { return selected; },
     hasInset: (iso3) => !!insets[iso3],
