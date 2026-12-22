@@ -50,7 +50,9 @@ the zoom anchor) are the same projection. Light comes from the view's upper left
 **Progressive detail for every country.** A second, 3× finer level of the world grid (`worldgrid-180.json`, cells
 ~40 km across) fades in over the coarse one as you zoom in, anywhere. The browser never builds the whole fine grid
 (2 s, 450 MB): `web/js/geo/geodesicFace.js` builds one icosahedron face at a time from its own lattice (a cell on a
-face edge is built as a piece per face), for the faces in view, prebuilt in idle time.
+face edge is built as a piece per face). A worker (`web/js/render/fineWorker.js`) builds every face's mesh, the faces
+in view first; the main thread only uploads each face's arrays to the GPU, and the coarse terraces stay under the
+fine ones until every face in view has arrived. Without module workers the same builder runs on the main thread.
 
 **Panning and zooming on the globe** are relative to the view. The globe stays north-up and turns like a
 turntable: side to side spins it about its axis (so near a pole a pan circles the pole), up and down tilts it.
