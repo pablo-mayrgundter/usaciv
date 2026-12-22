@@ -247,6 +247,7 @@ async function main() {
     // its canvas on the GPU (default), or in software (?mapraster=cpu: off the GPU that draws the frames, but on a Mac
     // ~3 s a render)
     raster: /[?&]mapraster=cpu\b/.test(location.search) ? "cpu" : "gpu",
+    strips: Number(/[?&]mapstrips=(\d+)/.exec(location.search)?.[1]) || 0, // ?mapstrips=1: each map in one piece, to compare
     onResult: applyStatic,
     onFail(error) {
       console.warn("map worker: rendering on the main thread from now on", error);
