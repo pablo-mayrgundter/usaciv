@@ -87,6 +87,8 @@ function layerOpts(ctx, vp, w, opts, extra) {
  *   layers          registered static layers ({id, z, draw(ctx, vp, w, o), visible?, minRpx?, maxRpx?}, see
  *                   app.registerStaticLayer in main.js), drawn at their z among the steps below (see Z)
  *   app             handed to the layers as o.app
+ *   cull            {x0, y0, x1, y1} in km: draw only the cells and cities in it (a strip of vp; the caller's transform
+ *                   and canvas pick the strip). Placement (resources, names) still goes by the whole vp.
  *   snapshot        true when drawing a share image (layers see o.snapshot)
  *
  * A layer's draw(ctx, vp, w, o) starts in world units (km; o.screen() / o.world() switch transforms) with ctx saved
@@ -100,7 +102,8 @@ export function drawStatic(ctx, vp, w, opts) {
   const Rpx = R * s;
   const lod = lodFor(Rpx);
   const W = w.raw.width, H = w.raw.height;
-  const { r0, r1, c0, c1 } = grid.range(vp.x0, vp.y0, vp.x1, vp.y1);
+  const cull = opts.cull || vp;
+  const { r0, r1, c0, c1 } = grid.range(cull.x0, cull.y0, cull.x1, cull.y1);
   const worldT = () => ctx.setTransform(dpr * s, 0, 0, dpr * s, -vp.x0 * dpr * s, -vp.y0 * dpr * s);
 
   const T = opts.timings; // optional {section: ms} for profiling
@@ -113,7 +116,7 @@ export function drawStatic(ctx, vp, w, opts) {
   };
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = OCEAN_BG;
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.mapHeight ?? ctx.canvas.height); // mapHeight: drawn in strips (mapWorker.js)
   worldT();
 
   // Visible cells, row by row.
@@ -202,7 +205,7 @@ export function drawStatic(ctx, vp, w, opts) {
   // 6. City tiles.
   lap("rivers+borders");
   upTo(Z.CITIES);
-  drawCityTiles(ctx, w, Rpx, s, lod, opts.selectedCity || null, vp);
+  drawCityTiles(ctx, w, Rpx, s, lod, opts.selectedCity || null, cull);
   lap("cities");
 
   // 7. Sea mist around the edges of the known world.
@@ -213,7 +216,8 @@ export function drawStatic(ctx, vp, w, opts) {
   // 8. Screen-space bits: resources, then the big state names.
   upTo(Z.RESOURCES);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const placed = opts.showResources && w.resources ? drawResources(ctx, vp, w, r0, r1, c0, c1, Rpx, opts.resourceFilter) : [];
+  const all = opts.cull ? grid.range(vp.x0, vp.y0, vp.x1, vp.y1) : { r0, r1, c0, c1 }; // icons make room for each other
+  const placed = opts.showResources && w.resources ? drawResources(ctx, vp, w, all.r0, all.r1, all.c0, all.c1, Rpx, opts.resourceFilter) : [];
   if (opts.hits) opts.hits.resources = placed;
   lap("resources");
   upTo(Z.LABELS);

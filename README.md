@@ -128,8 +128,10 @@ The flow is always **source → interim → builder → web/data**:
 
 The browser side has a small app API (`web/js/app/api.js`, documented in `docs/DATA_CONTRACTS.md`). The City View,
 the Advisors and the map layers are all **extensions** built on it, and so can anything you add:
-- `registerStaticLayer` draws into the cached map.
-- `registerOverlay` draws per frame.
+- `registerStaticLayer` draws into the cached map. The map is rendered in a worker when every visible layer says how
+  to rebuild itself there: `worker: {module, args()}`, a module whose `createLayers(w, {loadData})` makes the same
+  layers (see `ext/layers/worker.js`). A layer without one keeps the map's rendering on the main thread.
+- `registerOverlay` draws per frame; a `sig()` saying when its drawing changes spares the globe re-painting it.
 - `registerMode` and `ui.dock` give you a docked screen.
 - `addMapToggle` adds a switch to the Map menu.
 - `loadData` lazy-loads a data file.
@@ -152,6 +154,24 @@ uv run python -m unittest discover -s tests           # tests
 ```
 
 `--offline` never touches the network: it uses the newest complete cached release of each source.
+
+### Profiling
+
+Add `?perf=1` to the page's address (or press the backtick key, `` ` ``) for a panel with what each frame spends, by
+pass: the U.S. map's re-render, the globe, its terraces and fine grid, the draped map, banners, labels, plus the work
+done outside frames (data loads, mesh builds, idle-time sprite and face builds) and the browser's long tasks. Its
+checkboxes switch passes off (`&off=drape,fine` in the address does the same). Times are the CPU's to issue each pass;
+`?perf=sync` (or the *sync timing* box) waits for the GPU at each pass's end, so each row includes its GPU share. **Copy
+JSON** copies a snapshot of all of it, with the view and the machine, to paste into an issue. The U.S. map and the
+fine grid's meshes are built in workers (`render/mapWorker.js`, `render/fineWorker.js`), so their rows are under the
+tasks outside frames; `?mapworker=0` renders the map on the main thread instead, to compare. The globe, its terraces and the draped map draw
+into one WebGL canvas under the 2D one (`render/globeGL.js`); `?globegl=0` copies a canvas per renderer into the 2D
+one instead, as before. City banners are drawn there too, from one sprite atlas (`render/spriteGL.js`). While the view moves,
+the map worker renders at 1 device px per css px (its raster shares the GPU with the frames), and at full resolution once
+it has been still for 160 ms; the moving maps reuse sprites already painted at a nearby size. Each map is drawn in strips of up to 1.5 MPx with a short pause between them, so frames get through
+(`?mapstrips=1` draws it in one piece, to compare); `?mapraster=cpu` gives the worker a software canvas instead (off the GPU, but far slower on a Mac). `window.perf` is the same
+from the console. The code is `web/js/perf/` (ported from celestiary's); `node --test web/js/*/*.test.js` runs the
+JavaScript tests.
 
 ### Adding a data source
 

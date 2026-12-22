@@ -182,7 +182,7 @@ export function drawOceanTexture(ctx, vp, opts = {}) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const ox = -vp.x0 * s * dpr, oy = -vp.y0 * s * dpr;
   const Rpx = opts.Rpx ?? 20;
-  const W = ctx.canvas.width, H = ctx.canvas.height;
+  const W = ctx.canvas.width, H = ctx.mapHeight ?? ctx.canvas.height; // mapHeight: drawn in strips (mapWorker.js)
   patterns.mottle.setTransform(new DOMMatrix([1, 0, 0, 1, ox, oy]));
   ctx.fillStyle = patterns.mottle;
   ctx.fillRect(0, 0, W, H);
@@ -326,10 +326,10 @@ export function drawWaterGlyphs(ctx, cells, w, opts = {}) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = 0.7;
       ctx.fillStyle = patterns.mottle;
-      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.mapHeight ?? ctx.canvas.height);
       ctx.globalAlpha = Rpx < 6 ? 0.35 : Rpx < 10 ? 0.45 : 0.6;
       ctx.fillStyle = patterns.waves;
-      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.mapHeight ?? ctx.canvas.height);
       ctx.setTransform(m);
       ctx.restore();
     }
