@@ -111,7 +111,7 @@ async function main() {
   // --- static layer cache ----------------------------------------------------------------------------------------
   // Tiles, glyphs, rivers, borders, labels and resources are rendered into an offscreen canvas covering the view
   // plus a margin. Panning blits it; zooming blits it scaled and re-renders once the camera settles.
-  const cache = { cv: document.createElement("canvas"), key: null, vp: null, hits: { resources: [] } };
+  const cache = { cv: document.createElement("canvas"), key: null, vp: null, hits: { resources: [] }, version: 0 };
   const cctx = cache.cv.getContext("2d");
   // Each registered layer's id, visibility and own sig() are part of the key, so toggling or restyling a layer
   // re-renders the cache (and nothing else does).
@@ -129,19 +129,58 @@ async function main() {
     `${state.lens?.id ?? "terrain"}|${state.band ? state.band.join(",") : ""}|${state.showResources ? 1 : 0}|${dpr}|${cam.w}x${cam.h}` +
     `|${state.selectedCity?.id ?? ""}|${resourceFilterSig(state.resourceFilter)}|${layersSig()}`;
 
+  // The map-km box of the U.S. map in view (null: none of it), through the globe when it is draped on it.
+  function mapView() {
+    const v = cam.view();
+    if (!cam.proj) return v;
+    const pad = CACHE_MARGIN / cam.scale;
+    const x0 = Math.max(v.x0, -pad), y0 = Math.max(v.y0, -pad), x1 = Math.min(v.x1, cam.worldW + pad), y1 = Math.min(v.y1, cam.worldH + pad);
+    return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null;
+  }
+
+  // Hover, selection, highlight and world-space overlays, drawn in map km into a canvas like the cache's, to be
+  // draped on the globe with it (redrawn only when what it shows changes).
+  const ov = { cv: document.createElement("canvas"), version: 0, sig: "", on: false };
+  let highlightRev = 0;
+  function overlayLayer(vp, alpha) {
+    const worldOv = overlays.filter((o) => o.space !== "screen" && !o.hidden);
+    const any = state.hoverCell >= 0 || state.selectedCity || state.selectedState != null || state.highlight || worldOv.length;
+    if (!any) return null;
+    const sig = `${vp.x0},${vp.y0},${vp.x1},${vp.y1},${vp.s},${vp.dpr}|${state.hoverCell}|${state.selectedCity?.id}|${state.selectedState}|${highlightRev}`;
+    if (sig !== ov.sig || worldOv.length || selectionAnimates()) {
+      ov.sig = sig;
+      const W = Math.round(vp.cssW * vp.dpr), H = Math.round(vp.cssH * vp.dpr);
+      if (ov.cv.width !== W || ov.cv.height !== H) { ov.cv.width = W; ov.cv.height = H; }
+      const o = ov.cv.getContext("2d");
+      o.setTransform(1, 0, 0, 1, 0, 0);
+      o.clearRect(0, 0, W, H);
+      const k = vp.dpr * vp.s;
+      o.setTransform(k, 0, 0, k, -vp.x0 * k, -vp.y0 * k);
+      // a flat camera over the canvas, for the drawing code that takes one
+      const flat = Object.assign(new Camera(cam.worldW, cam.worldH), { scale: vp.s, w: vp.cssW, h: vp.cssH, x: (vp.x0 + vp.x1) / 2, y: (vp.y0 + vp.y1) / 2 });
+      drawOverlay(o, flat, w, state);
+      if (state.highlight) drawHighlight(o, flat, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
+      if (worldOv.length) drawOverlays(o, flat, worldOv, app, { dpr: vp.dpr });
+      ov.version++;
+    }
+    return { canvas: ov.cv, version: `o${ov.version}`, box: vp, alpha };
+  }
+
   // lead: [-1|0|1, -1|0|1], the direction a pan ran off the cache; the new cache reaches further that way (and less
   // the other way, same size), so a steady pan re-renders less often.
   function renderStatic(lead = null) {
     const t0 = performance.now();
     const s = cam.scale;
-    const v = cam.view();
+    const v = mapView() || cam.view();
     const m = CACHE_MARGIN / s;
     const ox = lead ? lead[0] * PAN_LEAD * m : 0, oy = lead ? lead[1] * PAN_LEAD * m : 0;
-    const vp = {
-      x0: v.x0 - m + ox, y0: v.y0 - m + oy, x1: v.x1 + m + ox, y1: v.y1 + m + oy, s, dpr,
-      cssW: cam.w + 2 * CACHE_MARGIN, cssH: cam.h + 2 * CACHE_MARGIN,
-    };
-    const W = Math.ceil(vp.cssW * dpr), H = Math.ceil(vp.cssH * dpr);
+    // On the globe the view's box in map km is not the screen's (it is wider at the globe's curve): the cache covers
+    // the box, kept to the U.S. map and its margin.
+    const lim = { x0: -m, y0: -m, x1: cam.worldW + m, y1: cam.worldH + m };
+    const x0 = Math.max(lim.x0, Math.min(v.x0 - m + ox, lim.x1)), y0 = Math.max(lim.y0, Math.min(v.y0 - m + oy, lim.y1));
+    const x1 = Math.max(x0 + m, Math.min(v.x1 + m + ox, lim.x1)), y1 = Math.max(y0 + m, Math.min(v.y1 + m + oy, lim.y1));
+    const W = Math.ceil((x1 - x0) * s * dpr), H = Math.ceil((y1 - y0) * s * dpr);
+    const vp = { x0, y0, x1: x0 + W / (s * dpr), y1: y0 + H / (s * dpr), s, dpr, cssW: W / dpr, cssH: H / dpr };
     if (cache.cv.width !== W || cache.cv.height !== H) {
       cache.cv.width = W;
       cache.cv.height = H;
@@ -155,6 +194,7 @@ async function main() {
     cache.hits = { resources: hitsOut.resources || [] };
     cache.vp = vp;
     cache.key = cacheKey();
+    cache.version++;
     record(perf.static, performance.now() - t0);
   }
 
@@ -218,20 +258,20 @@ async function main() {
 
   function draw(moving) {
     const t0 = performance.now();
-    const v = cam.view();
+    blendNow = worldLayer ? worldLayer.blend(cam) : { t: 1, hex: 1 };
+    const v = mapView();
     const c = cache.vp;
     const sameKey = c && cache.key === cacheKey();
-    const covers = sameKey && v.x0 >= c.x0 && v.y0 >= c.y0 && v.x1 <= c.x1 && v.y1 <= c.y1;
+    const covers = sameKey && v && v.x0 >= c.x0 && v.y0 >= c.y0 && v.x1 <= c.x1 && v.y1 <= c.y1;
     const ratio = c ? cam.scale / c.s : 1;
     // Re-render when the cache misses the view, when the zoom has settled, or when a zoom-in gets too blurry.
     // A pinch counts as moving: the scale changes every pointer event, and re-rendering each one would stall.
     const settling = moving || gestureZoom;
-    // Out on the globe the U.S. map is hidden: don't re-render it until it shows again.
-    blendNow = worldLayer ? worldLayer.blend(cam) : { t: 1, hex: 1 };
-    const hidden = c && blendNow.hex <= 0.02;
+    // Out on the globe the U.S. map is hidden (too far out, or out of view): don't re-render it until it shows again.
+    const hidden = c && (blendNow.hex <= 0.02 || !v);
     if (!hidden && (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2)) {
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
-      const pan = sameKey && cam.scale === c.s && !gestureZoom
+      const pan = sameKey && v && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
       renderStatic(pan);
       if (!settling) scheduleWarm();
@@ -245,16 +285,17 @@ async function main() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
     const hexA = blendNow.hex;
+    const draped = !!cam.proj;
     if (worldLayer) {
       worldLayer.draw(ctx, cam, blendNow);
-      // On the globe the centre may go anywhere (the globe's own pan keeps it off the poles; a box in map km would
-      // stop it near the poles, where map km stretch around the 84°E cut). With the U.S. map showing, it stays on it.
-      const wb = worldLayer.worldBox, u = 1 - hexA;
-      cam.bounds = hexA <= 0 ? { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity }
-        : { x0: wb.x0 * u, y0: wb.y0 * u, x1: cam.worldW + (wb.x1 - cam.worldW) * u, y1: cam.worldH + (wb.y1 - cam.worldH) * u };
+      // the globe's own pan keeps the centre off the poles; a box in map km would stop it near the 84°E cut
+      cam.bounds = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity };
     }
-    const [dx, dy] = cam.toScreen(vp.x0, vp.y0);
-    if (hexA > 0) {
+    if (draped) {
+      // the U.S. map and its overlays, draped on the globe
+      if (hexA > 0.02 && v) worldLayer.drawDrape(ctx, cam, blendNow, [{ canvas: cache.cv, version: cache.version, box: vp, alpha: hexA }, overlayLayer(vp, hexA)]);
+    } else if (hexA > 0) {
+      const [dx, dy] = cam.toScreen(vp.x0, vp.y0);
       ctx.save();
       if (worldLayer) {
         // keep it to the U.S. map (it is also masked to the U.S. and its coast)
@@ -276,16 +317,18 @@ async function main() {
     ctx.globalAlpha = hexA;
 
     const s = cam.scale;
-    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (cam.w / 2 - cam.x * s), dpr * (cam.h / 2 - cam.y * s));
-    drawOverlay(ctx, cam, w, state);
-    if (state.highlight) drawHighlight(ctx, cam, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
-    if (overlays.length) drawOverlays(ctx, cam, overlays, app, { dpr, zMax: 100 });
+    if (!draped) {
+      ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (cam.w / 2 - cam.x * s), dpr * (cam.h / 2 - cam.y * s));
+      drawOverlay(ctx, cam, w, state);
+      if (state.highlight) drawHighlight(ctx, cam, w, state, { resourceHits: cache.hits.resources, items: resources?.items, cityById });
+      if (overlays.length) drawOverlays(ctx, cam, overlays, app, { dpr, zMax: 100 });
+    } else if (overlays.length) drawOverlays(ctx, cam, overlays.filter((o) => o.space === "screen"), app, { dpr, zMax: 100 });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     // Plates of cities beside an open dock stay clear of it (desktop docks only; phones use a bottom sheet).
     const d = isMobile() ? null : dockState();
     state.bannerBounds = d && d.open ? { x0: d.l, x1: cam.w - d.r } : null;
     hits = drawBanners(ctx, cam, w, state, nation.yields, nation);
-    if (overlays.length) drawOverlays(ctx, cam, overlays, app, { dpr, zMin: 100 });
+    if (overlays.length) drawOverlays(ctx, cam, draped ? overlays.filter((o) => o.space === "screen") : overlays, app, { dpr, zMin: 100 });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
     minimap.draw();
@@ -1247,7 +1290,7 @@ async function main() {
       const h = hitLayer(mx, my);
       return h ? { layer: h.layer.id, item: h.item } : null;
     },
-    setHighlight(h) { state.highlight = h || null; requestDraw(); },
+    setHighlight(h) { state.highlight = h || null; highlightRev++; requestDraw(); },
     highlightBounds: (h = state.highlight) => highlightBounds(w, h),
     setResourceFilter(f) { state.resourceFilter = f || null; resMenu?.refresh(); requestDraw(); },
     setShowResources(on) { resMenu?.setShow(on); },
@@ -1339,6 +1382,8 @@ async function main() {
     app.world = worldLayer;
     cam.panMap = worldLayer.panMap;
     cam.zoomMap = worldLayer.zoomMap;
+    // with WebGL the U.S. map is draped on the globe, and the camera projects through it
+    if (worldLayer.drawDrape && worldLayer.canDrape?.()) cam.proj = worldLayer.camProj;
     cache.key = null; // re-render the U.S. map, masked to the U.S. now that the world shows around it
     const cpEl = document.getElementById("country-panel");
     if (cpEl) {
@@ -1370,6 +1415,12 @@ async function main() {
       worldLayer.setGrid(g);
       if (worldLayer.selected !== "USA") countryPanel?.show(worldLayer.selected); // now with its terrain
       requestDraw();
+      // the fine level (3× finer, for zooming in on any country): after the coarse one is up
+      loadData("worldgrid-180").then((f) => {
+        if (!f) return;
+        worldLayer.setFineGrid(f);
+        requestDraw();
+      }).catch((err) => console.warn("world view: worldgrid-180.json failed to load", err));
     }).catch((err) => console.warn("world view: worldgrid.json failed to load", err));
   }).catch((err) => console.warn("world view: countries.json failed to load", err));
 }

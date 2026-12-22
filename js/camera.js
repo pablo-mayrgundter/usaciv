@@ -28,6 +28,9 @@ export class Camera {
     // from the centre lands at (ox2, oy2). Plain shift by default.
     this.zoomMap = null;
     this.bounds = null; // where the centre may go (map km); null = the U.S. map. Set by the world view.
+    // Optional {toScreen(cam, x, y) → [sx, sy], toWorld(cam, sx, sy) → [x, y]}: the view's projection between map km
+    // and the screen, when it is not the flat map's (the globe view sets it: render/worldLayer.js).
+    this.proj = null;
   }
 
   resize(w, h) {
@@ -51,10 +54,12 @@ export class Camera {
   }
 
   toScreen(x, y) {
+    if (this.proj) return this.proj.toScreen(this, x, y);
     return [(x - this.x) * this.scale + this.w / 2, (y - this.y) * this.scale + this.h / 2];
   }
 
   toWorld(sx, sy) {
+    if (this.proj) return this.proj.toWorld(this, sx, sy);
     return [(sx - this.w / 2) / this.scale + this.x, (sy - this.h / 2) / this.scale + this.y];
   }
 
@@ -166,9 +171,22 @@ export class Camera {
     this.y = Math.min(b ? b.y1 : this.worldH, Math.max(b ? b.y0 : 0, this.y));
   }
 
+  // The map-km box the screen covers (with a projection: around the screen's points sampled on a grid).
   view() {
-    const [x0, y0] = this.toWorld(0, 0);
-    const [x1, y1] = this.toWorld(this.w, this.h);
+    if (!this.proj) {
+      const [x0, y0] = this.toWorld(0, 0);
+      const [x1, y1] = this.toWorld(this.w, this.h);
+      return { x0, y0, x1, y1 };
+    }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const N = 6;
+    for (let i = 0; i <= N; i++) {
+      for (let j = 0; j <= N; j++) {
+        const [x, y] = this.toWorld((this.w * i) / N, (this.h * j) / N);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+      }
+    }
     return { x0, y0, x1, y1 };
   }
 }
