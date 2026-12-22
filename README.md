@@ -164,7 +164,9 @@ checkboxes switch passes off (`&off=drape,fine` in the address does the same). T
 `?perf=sync` (or the *sync timing* box) waits for the GPU at each pass's end, so each row includes its GPU share. **Copy
 JSON** copies a snapshot of all of it, with the view and the machine, to paste into an issue. The U.S. map and the
 fine grid's meshes are built in workers (`render/mapWorker.js`, `render/fineWorker.js`), so their rows are under the
-tasks outside frames; `?mapworker=0` renders the map on the main thread instead, to compare. `window.perf` is the same
+tasks outside frames; `?mapworker=0` renders the map on the main thread instead, to compare. The globe, its terraces and the draped map draw
+into one WebGL canvas under the 2D one (`render/globeGL.js`); `?globegl=0` copies a canvas per renderer into the 2D
+one instead, as before. `window.perf` is the same
 from the console. The code is `web/js/perf/` (ported from celestiary's); `node --test web/js/*/*.test.js` runs the
 JavaScript tests.
 

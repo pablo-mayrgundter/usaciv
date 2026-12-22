@@ -65,6 +65,7 @@ async function main() {
   // The world beyond the U.S. map (render/worldLayer.js), once countries.json has loaded; blendNow is this frame's
   // world ↔ U.S. blend ({t: 0 world … 1 U.S., hex: hex map opacity}).
   let worldLayer = null;
+  let globeEl = null; // the world layer's WebGL canvas, when it draws straight to the page
   let countryPanel = null; // ui/countryPanel.js, once the world has loaded
   let blendNow = { t: 1, hex: 1 };
   const state = {
@@ -448,8 +449,24 @@ async function main() {
     const vp = cache.vp;
     const k = cam.scale / vp.s;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = OCEAN_BG;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // With the globe's own WebGL canvas under this one (render/globeGL.js), this one is transparent but for what is on
+    // top: labels, banners, overlays.
+    const gc = worldLayer?.glCanvas?.() || null;
+    if (gc !== globeEl) {
+      globeEl?.remove();
+      if (gc) {
+        gc.id = "globe";
+        gc.setAttribute("aria-hidden", "true");
+        canvas.before(gc);
+      }
+      globeEl = gc;
+    }
+    if (gc) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.fillStyle = OCEAN_BG;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
     const hexA = blendNow.hex;
@@ -1562,7 +1579,9 @@ async function main() {
   // The world view: countries.json (optional; without it the map stops at the U.S. as before).
   loadData("countries").then((d) => {
     if (!d?.countries?.length) return;
-    worldLayer = profiler.time("world layer create", () => createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION), { onChange: requestDraw }));
+    worldLayer = profiler.time("world layer create", () => createWorldLayer(d, createProjections(w.raw.projection || MEASURED_PROJECTION), {
+      onChange: requestDraw, direct: !/[?&]globegl=0\b/.test(location.search), // ?globegl=0: the WebGL canvases copied into the 2D one
+    }));
     app.world = worldLayer;
     cam.panMap = worldLayer.panMap;
     cam.zoomMap = worldLayer.zoomMap;

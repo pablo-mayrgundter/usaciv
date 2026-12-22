@@ -23,6 +23,8 @@
 //   layer.select(iso3) / layer.selected        the selected country (outline, panel, permalink)
 //   layer.maskInset(g, vp)                     keep the U.S. map's cache canvas to the U.S. and its coast
 //   layer.insetRings() → [Float32Array x, y …]  that outline, in map km (render/insetMask.js)
+//   layer.glCanvas() → canvas | null           the globe's WebGL canvas (globeGL.js) to show under the 2D one; null:
+//                                              everything is drawn into the 2D canvas (no WebGL, or it was lost)
 //   layer.focusOf(iso3) → [x, y] | null        a country's label point in map km
 //   layer.worldBox, layer.fitScale(w, h)       for the camera: the world in map km; the scale that fits the globe
 //   layer.panMap(x, y, dxKm, dyKm) → [x, y]    camera.panMap: a pan turns the globe relative to the view
@@ -33,6 +35,7 @@ import { makeGeodesic, toXYZ, toLonLat } from "../geo/geodesic.js";
 import { R_EARTH_KM } from "../geo/projection.js";
 import { createTerraceGL } from "./terraceGL.js";
 import { createDrapeGL } from "./drapeGL.js";
+import { createGlobeGL } from "./globeGL.js";
 import { perf } from "../perf/perf.js";
 import { faceCentre } from "../geo/geodesicFace.js";
 import { LEVEL_FILLS, cellGeometry, cellFill, createFineBuilder } from "./fineMesh.js";
@@ -116,7 +119,7 @@ export function angleBetween(a, b) {
   return Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
 }
 
-export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = true, onChange = () => {}, worker = true } = {}) {
+export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = true, onChange = () => {}, worker = true, direct = true } = {}) {
   const countries = (data?.countries || []).map((c) => ({
     ...c,
     fill: FILLS[((c.mapcolor || 1) - 1) % FILLS.length],
@@ -241,6 +244,38 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     return [nx, ny];
   }
 
+  // One WebGL context for the globe, drawn straight to its own canvas in the page (globeGL.js): the terraces, the fine
+  // grid and the drape draw into it. Without it (direct: false, or it failed or was lost) each has a context of its
+  // own and is copied into the 2D canvas, as before.
+  let globe = null, globeTried = false;
+  function shared() {
+    if (!webgl || !direct) return null;
+    if (!globeTried) {
+      globeTried = true;
+      try {
+        globe = createGlobeGL({ space: SPACE, sea0: "#21507a", sea1: GLOBE_SEA });
+      } catch (err) {
+        console.warn("globe: WebGL unavailable", err);
+        globe = null;
+      }
+      if (globe) perf.addContext("globe", globe.gl);
+    }
+    if (globe?.lost) {
+      // back to a context per renderer: the ones made on the shared context go with it
+      globe = null;
+      direct = false;
+      gl = null; // rebuilt on its own context
+      glTried = false;
+      cache = null;
+      glFine = null;
+      glFineTried = false;
+      drapeGL = null;
+      drapeTried = false;
+      onChange();
+    }
+    return globe;
+  }
+
   // The terraces' WebGL renderer, made on first use; null where WebGL is unavailable (or was lost): Canvas 2D then.
   let gl = null, glTried = false;
   function terraceGL() {
@@ -248,8 +283,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!glTried) {
       glTried = true;
       try {
-        gl = perf.time("terraces mesh build", () => createTerraceGL(grid.cells, (j) => (j < 0 ? 99 : grid.level[j]), (j) => grid.owner[j]));
-        if (gl) perf.addContext("terraces", gl.gl);
+        const sh = shared();
+        gl = perf.time("terraces mesh build", () => createTerraceGL(grid.cells, (j) => (j < 0 ? 99 : grid.level[j]), (j) => grid.owner[j], sh));
+        if (gl && !sh) perf.addContext("terraces", gl.gl);
       } catch (err) {
         console.warn("world terraces: WebGL unavailable, using Canvas 2D", err);
         gl = null;
@@ -337,8 +373,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!webgl) return false;
     if (!drapeTried) {
       drapeTried = true;
-      try { drapeGL = createDrapeGL(); } catch (err) { drapeGL = null; }
-      if (drapeGL) perf.addContext("drape", drapeGL.gl);
+      const sh = shared();
+      try { drapeGL = createDrapeGL(sh); } catch (err) { drapeGL = null; }
+      if (drapeGL && !sh) perf.addContext("drape", drapeGL.gl);
     }
     if (drapeGL?.lost) drapeGL = null;
     return !!drapeGL;
@@ -352,7 +389,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       layers.map((l) => l && { ...l, toXYZ: albersXYZ }));
     perf.count("drape texture uploads", drapeGL.uploads - up0);
     perf.count("drape upload MB", (drapeGL.uploadBytes - bytes0) / 1e6);
-    if (!img) return false;
+    if (!img) return !drapeGL.lost && !!shared(); // drawn into the shared context
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(img, 0, 0);
@@ -475,10 +512,13 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     const dpr = ctx.getTransform().a || 1; // the caller's css px → device px
     const globeA = 1;
     // Space around the globe, and the globe's sea, fading as the inset takes over.
-    if (globeA > 0.01) {
-      // the sphere's centre: below g by sin(tilt) radii (turned with the view toward Albers)
-      const sR = Math.sin(b.tilt || 0) * R_EARTH_KM;
-      const [sx, sy] = scr(cam, cam.x, cam.y + sR);
+    // the sphere's centre: below g by sin(tilt) radii (turned with the view toward Albers)
+    const sR = Math.sin(b.tilt || 0) * R_EARTH_KM;
+    const [sx, sy] = scr(cam, cam.x, cam.y + sR);
+    const sh = shared();
+    if (sh) {
+      sh.begin({ w: cam.w, h: cam.h, dpr, cx: sx, cy: sy, r: R_EARTH_KM * k }); // the GL canvas, under the 2D one
+    } else if (globeA > 0.01) {
       const rpx = R_EARTH_KM * k;
       ctx.save();
       ctx.globalAlpha = globeA;
@@ -540,7 +580,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
         if (a <= 0.003) continue;
         if (perf.begin(pass)) {
           r.setSelected(sel);
-          const img = r.render(view);
+          const img = r.render(view, a); // null: drawn into the shared context
           if (img) {
             ctx.globalAlpha = a;
             ctx.drawImage(img, 0, 0);
@@ -631,7 +671,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       }
       cells.push(makeCell(j, P[3 * j], P[3 * j + 1], P[3 * j + 2], cr, edgeNb, level[j], owner[j], fills));
     }
-    if (gl) gl.lost = true; // the old mesh's context is dropped with it
+    if (gl) gl.dispose(); // the old mesh's buffers (and its own context, if it has one) go with it
     gl = null;
     glTried = false;
     grid = { ...gd, cells }; // R: cell "radius" in km, for when to draw the terrace steps
@@ -745,9 +785,10 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     if (!glFineTried) {
       glFineTried = true;
       try {
-        glFine = createTerraceGL([], () => 0, () => null);
+        const sh = shared();
+        glFine = createTerraceGL([], () => 0, () => null, sh);
         if (glFine) {
-          perf.addContext("fine", glFine.gl);
+          if (!sh) perf.addContext("fine", glFine.gl);
           // the selected country's outline on a face, from the worker (null until it arrives)
           glFine.outlineOf = (f, sel) => {
             const id = sel ? countryId.get(sel) || 0 : 0;
@@ -786,7 +827,9 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
   function drawLabels(ctx, cam, b) {
     const zoom = cam.scale / fitScale(cam.w, cam.h); // 1 = the whole globe on screen
     const maxRank = zoom < 1.3 ? 2 : zoom < 2.2 ? 3 : zoom < 4 ? 4 : zoom < 7 ? 5 : 6;
-    const list = shown.filter((s) => s.c.label && (s.c.labelrank ?? 9) <= maxRank && s.focus[2] > 0.25)
+    // an inset country's own name sits under its detailed map: it fades out as the map fades in
+    const under = (c) => b.hex > 0.98 && !!insets[c.iso3];
+    const list = shown.filter((s) => s.c.label && (s.c.labelrank ?? 9) <= maxRank && s.focus[2] > 0.25 && !under(s.c))
       .sort((a, c) => (a.c.labelrank ?? 9) - (c.c.labelrank ?? 9) || (c.c.pop || 0) - (a.c.pop || 0));
     const placed = [];
     ctx.textAlign = "center";
@@ -802,11 +845,13 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
       if (placed.some((p) => box[0] < p[2] && p[0] < box[2] && box[1] < p[3] && p[1] < box[3])) continue;
       placed.push(box);
       ctx.letterSpacing = "1.2px";
+      ctx.globalAlpha = insets[c.iso3] ? 1 - b.hex : 1;
       ctx.lineWidth = 3;
       ctx.strokeStyle = LABEL_HALO;
       ctx.strokeText(text, x, y);
       ctx.fillStyle = c.iso3 === selected ? "#5a3a08" : LABEL;
       ctx.fillText(text, x, y);
+      ctx.globalAlpha = 1;
     }
     ctx.letterSpacing = "0px";
   }
@@ -893,6 +938,7 @@ export function createWorldLayer(data, proj, { insets = DEFAULT_INSETS, webgl = 
     hasInset: (iso3) => !!insets[iso3],
     maskInset,
     insetRings,
+    glCanvas: () => shared()?.canvas || null,
     setFineGrid,
     // for the profiler's snapshot
     stats: () => ({

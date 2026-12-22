@@ -5,6 +5,8 @@
 // under a pixel), and the shader projects them like the globe (PROJECT_GLSL), discarding the far side.
 //
 //   createDrapeGL() → drape | null             null where WebGL is unavailable
+//   createDrapeGL(shared?)                     shared: {gl, canvas} (globeGL.js): render() draws over that context's
+//                                              frame and returns null
 //   drape.render(view, layers) → canvas | null  view as for terraceGL; layers: [{canvas, version, box, toXYZ, alpha}]
 //     box: {x0, y0, x1, y1} the canvas covers (its top-left is (x0, y0), y down); toXYZ(x, y) → unit vector
 //     version: changes whenever the canvas's pixels or box change (re-uploaded only then)
@@ -59,14 +61,16 @@ export function drapeMesh(box, toXYZ, n = GRID) {
   return { v, idx };
 }
 
-export function createDrapeGL() {
+export function createDrapeGL(shared = null) {
   if (typeof document === "undefined") return null;
-  const canvas = document.createElement("canvas");
-  let gl = null;
-  try {
-    gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true, preserveDrawingBuffer: true });
-  } catch {
-    gl = null;
+  const canvas = shared ? shared.canvas : document.createElement("canvas");
+  let gl = shared ? shared.gl : null;
+  if (!shared) {
+    try {
+      gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true, preserveDrawingBuffer: true });
+    } catch {
+      gl = null;
+    }
   }
   if (!gl) return null;
   const shader = (type, src) => {
@@ -147,14 +151,16 @@ export function createDrapeGL() {
 
   api.render = function render(view, layers) {
     if (api.lost || gl.isContextLost()) return null;
-    const W = Math.max(1, Math.round(view.w * view.dpr)), H = Math.max(1, Math.round(view.h * view.dpr));
-    if (canvas.width !== W || canvas.height !== H) {
-      canvas.width = W;
-      canvas.height = H;
+    if (!shared) {
+      const W = Math.max(1, Math.round(view.w * view.dpr)), H = Math.max(1, Math.round(view.h * view.dpr));
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
+      }
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
     }
-    gl.viewport(0, 0, W, H);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -175,6 +181,12 @@ export function createDrapeGL() {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.ibuf);
       gl.drawElements(gl.TRIANGLES, s.count, gl.UNSIGNED_SHORT, 0);
     });
+    if (shared) {
+      gl.disableVertexAttribArray(aP);
+      gl.disableVertexAttribArray(aUv);
+      gl.disable(gl.BLEND);
+      return null; // drawn over the shared context's frame
+    }
     return canvas;
   };
   return api;
