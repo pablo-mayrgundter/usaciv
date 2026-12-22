@@ -168,7 +168,7 @@ tasks outside frames; `?mapworker=0` renders the map on the main thread instead,
 into one WebGL canvas under the 2D one (`render/globeGL.js`); `?globegl=0` copies a canvas per renderer into the 2D
 one instead, as before. City banners are drawn there too, from one sprite atlas (`render/spriteGL.js`). While the view moves,
 the map worker renders at 1 device px per css px (its raster shares the GPU with the frames), and at full resolution once
-it stops. Each map is drawn in strips of up to 1.5 MPx with a short pause between them, so frames get through
+it has been still for 160 ms; the moving maps reuse sprites already painted at a nearby size. Each map is drawn in strips of up to 1.5 MPx with a short pause between them, so frames get through
 (`?mapstrips=1` draws it in one piece, to compare); `?mapraster=cpu` gives the worker a software canvas instead (off the GPU, but far slower on a Mac). `window.perf` is the same
 from the console. The code is `web/js/perf/` (ported from celestiary's); `node --test web/js/*/*.test.js` runs the
 JavaScript tests.

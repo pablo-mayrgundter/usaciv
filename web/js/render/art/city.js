@@ -44,7 +44,7 @@ import { css, mix, shade } from "../../color.js";
 import { isCapital } from "../../world.js";
 import { COVER } from "../../terrain.js";
 import { lodFor } from "./lod.js";
-import { rng, freeze } from "./sprites.js";
+import { rng, freeze, draftFits } from "./sprites.js";
 
 /** Cities draw as a dot (on top of the terrain) rather than a full tile when hexes are small. */
 export const cityIsDot = (city, Rpx) =>
@@ -1510,7 +1510,16 @@ export function clearCitySprites() {
     c.map.clear();
     c.px = 0;
   }
+  lastSprite.clear();
   suburbPlans.clear();
+}
+
+const lastSprite = new Map(); // tile (city and look, at any size) → {cache, key} of the sprite last used for it
+/** For a draft (sprites.js): the tile's last sprite, if it is still cached and near enough in size; else null. */
+function draftSprite(tile, k) {
+  const last = lastSprite.get(tile);
+  const sp = last?.cache.map.get(last.key);
+  return sp && draftFits(sp.k, k) ? sp : null;
 }
 
 const spriteSize = (k, R) => [Math.ceil(2 * SX * R * k), Math.ceil((SY0 + SY1) * R * k)];
@@ -1581,7 +1590,13 @@ export function drawCityTile(ctx, city, x, y, R, opts = {}) {
   if (flat && R * kS <= MAX_BIG_RPX) {
     const key = `${seed}|${cityClass(city.population).id}|${col.join(",")}|${capital ? 1 : 0}|${RpxB.toFixed(3)}|${detail}|${kS.toFixed(4)}|${R}`;
     const paint = (g, k) => paintTile(g, city, R, RpxB, k, detail, col, seed, capital);
-    sp = isBig ? getSprite(bigSpriteCache, key, kS, R, paint, BIG_KEEP_MS) : getSprite(spriteCache, key, kS, R, paint);
+    const cache = isBig ? bigSpriteCache : spriteCache;
+    const tile = `${seed}|${cityClass(city.population).id}|${col.join(",")}|${capital ? 1 : 0}|${R}`;
+    sp = cache.map.has(key) ? null : draftSprite(tile, kS);
+    if (!sp) {
+      sp = getSprite(cache, key, kS, R, paint, isBig ? BIG_KEEP_MS : 0);
+      if (sp) lastSprite.set(tile, { cache, key });
+    }
   }
   if (!sp) {
     ctx.save();
